@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState, type ChangeEvent, type Dispatch, type SetStateAction } from "react";
+import { useEffect, useRef, type ChangeEvent, type Dispatch, type SetStateAction } from "react";
 import { Download, Upload, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { WordToHtmlAction } from "./WordToHtmlAction";
 import { toast } from "@/hooks/use-toast";
 import {
   mergeImageLibrary,
@@ -12,10 +13,11 @@ import {
 interface ImageLibraryPanelProps {
   library: ImageLibraryEntry[];
   onChange: Dispatch<SetStateAction<ImageLibraryEntry[]>>;
+  shopifyHtml: string;
+  onShopifyHtmlChange: (html: string) => void;
 }
 
-export function ImageLibraryPanel({ library, onChange }: ImageLibraryPanelProps) {
-  const [shopifyHtml, setShopifyHtml] = useState("");
+export function ImageLibraryPanel({ library, onChange, shopifyHtml, onShopifyHtmlChange: setShopifyHtml }: ImageLibraryPanelProps) {
   const importInputRef = useRef<HTMLInputElement>(null);
   const latestLibraryRef = useRef(library);
   useEffect(() => { latestLibraryRef.current = library; }, [library]);
@@ -76,19 +78,19 @@ export function ImageLibraryPanel({ library, onChange }: ImageLibraryPanelProps)
   };
 
   return (
-    <div className="mt-2 p-2 bg-muted/20 border border-border/50 rounded-lg">
+    <div className="w2h-image-library">
       <div className="flex items-center justify-between mb-2">
         <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
           Image Library ({library.length})
         </span>
         <div className="flex gap-1">
-          <Button variant="ghost" size="sm" onClick={exportLibrary} disabled={library.length === 0} className="h-6 w-6 p-0" title="Export saved images">
+          <WordToHtmlAction onClick={exportLibrary} disabled={library.length === 0} title="Export saved images">
             <Download className="h-3 w-3" />
-          </Button>
-          <Button variant="ghost" size="sm" onClick={() => importInputRef.current?.click()} className="h-6 w-6 p-0" title="Import saved images">
+          </WordToHtmlAction>
+          <WordToHtmlAction onClick={() => importInputRef.current?.click()} title="Import saved images">
             <Upload className="h-3 w-3" />
-          </Button>
-          <input ref={importInputRef} type="file" accept="application/json,.json" multiple onChange={importLibrary} className="hidden" aria-label="Import saved images" />
+          </WordToHtmlAction>
+          <input ref={importInputRef} type="file" accept="application/json,.json" multiple onChange={importLibrary} className="hidden" aria-label="Image library JSON files" />
         </div>
       </div>
       <textarea
@@ -117,18 +119,16 @@ export function ImageLibraryPanel({ library, onChange }: ImageLibraryPanelProps)
                 <p className="truncate" title={entry.alt}>{entry.alt || 'Untitled image'}</p>
                 <p className="truncate text-muted-foreground">{entry.host}</p>
               </div>
-              <Button
-                variant="ghost"
-                size="sm"
+              <WordToHtmlAction
                 onClick={() => {
                   latestLibraryRef.current = latestLibraryRef.current.filter(saved => saved !== entry);
                   onChange(previous => previous.filter(saved => saved !== entry));
                 }}
-                className="h-6 w-6 p-0 flex-shrink-0"
+                className="flex-shrink-0"
                 title={`Remove "${entry.alt || 'Untitled image'}"`}
               >
                 <X className="h-3 w-3" />
-              </Button>
+              </WordToHtmlAction>
             </li>
           ))}
         </ul>

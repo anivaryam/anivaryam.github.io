@@ -1,11 +1,12 @@
-import { memo, useState, useRef, useEffect, useMemo, useCallback, type ClipboardEvent as ReactClipboardEvent, type MouseEvent as ReactMouseEvent } from "react";
+import { memo, useState, useRef, useEffect, useMemo, useCallback, type CSSProperties, type ClipboardEvent as ReactClipboardEvent, type MouseEvent as ReactMouseEvent } from "react";
 import Lenis from "lenis";
-import { Copy, Check, FileText, Code, Braces, ShoppingBag, Newspaper, ChevronDown, ChevronUp, X, Eye, CheckCircle2, AlertCircle, Maximize2, Hash, Link, AlertTriangle, Loader2, ExternalLink } from "lucide-react";
-import { Button } from "@/components/ui/button";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Copy, Check, FileText, Code, Braces, ShoppingBag, Newspaper, ChevronDown, X, Eye, CheckCircle2, AlertCircle, Maximize2, Hash, Link, AlertTriangle, Loader2, ExternalLink, Settings2, HelpCircle, Code2, Layers2, ArrowLeft } from "lucide-react";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Separator } from "@/components/ui/separator";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import { Portal as TooltipPortal } from "@radix-ui/react-tooltip";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { toast } from "@/hooks/use-toast";
 import { convertToHtml, type OutputMode, type FeatureFlags } from "@/lib/word-to-html/converter";
@@ -24,16 +25,18 @@ import { getCustomSpacerWarnings, parseCustomSpacer, sanitizeCustomSpacerMarkup,
 import { isAltLabelParagraph, isShopifyImageBlock, isShopifyImageBlockStyled, readAltLabel } from "@/lib/word-to-html/image-library";
 import { LINK_CHECKER_WORKER_URL } from "@/lib/worker-endpoints";
 import { ImageLibraryPanel } from "./WordToHtmlImageLibrary";
+import { WordToHtmlAction } from "./WordToHtmlAction";
+import { WordToHtmlSettings } from "./WordToHtmlSettings";
+import "./WordToHtmlConverter.css";
 import { useDraftImageFingerprints, useImageLibrary, useImageLibraryEnabled, useImageLibraryFingerprintBackfill } from "@/hooks/use-image-library";
 import { validateMode, getUnexpectedSpacingIssues, findDisclaimerSection, getDuplicateImageIssues, getLinkSpacingIssues, getListNormalizationIssues, getOlBoldLabelItems, getSectionSpacingIssues, type ValidationResults } from "@/lib/word-to-html/validator";
 import { Prism as SyntaxHighlighter } from "react-syntax-highlighter";
-import { oneDark, oneLight } from "react-syntax-highlighter/dist/esm/styles/prism";
 import { useTheme } from "next-themes";
 import { writeRichHtml } from '@/lib/word-to-html/clipboard';
 import { ORDERED_LIST_PREVIEW_CSS, PREVIEW_SANITIZE_CONFIG as BLOCK_SANITIZE_CONFIG, preparePreviewHtml, removePreviewAttributes } from '@/lib/word-to-html/preview';
 
 // Custom theme matching the website's color scheme
-const customTheme = {
+const customTheme: Record<string, CSSProperties> = {
   'code[class*="language-"]': {
     color: 'hsl(var(--foreground))',
     background: 'transparent',
@@ -144,7 +147,7 @@ const customTheme = {
   '.token.variable': {
     color: 'hsl(var(--syntax-orange))',
   },
-} as any;
+};
 
 interface ContentBlock {
   type: 'heading' | 'content' | 'image' | 'disclaimer' | 'sources' | 'readmore';
@@ -158,16 +161,18 @@ interface ContentBlock {
 // View toggles, copy indicators and dialogs must not retokenize an unchanged
 // document. Keep the complete selectable code; do not truncate or virtualize it.
 const HtmlCode = memo(function HtmlCode({ html, dark, maximized = false }: { html: string; dark: boolean; maximized?: boolean }) {
-  const syntaxTheme = dark ? oneDark : oneLight;
+  const syntaxTheme = customTheme;
   const codeClass = dark ? 'w2h-code-dark' : 'w2h-code-light';
   // The default renderer rebuilds inline style objects for every token on
-  // every edit. Emit the same theme's token styles once, scoped to this code.
-  const tokenCSS = useMemo(() => Object.entries(dark ? oneDark : oneLight)
-    .filter(([selector]) => /^[\w-]+(?:\.[\w-]+)*$/.test(selector))
+  // every edit. Reuse the site's existing token map once, scoped to this code.
+  const tokenCSS = useMemo(() => Object.entries(customTheme)
+    .filter(([selector]) => selector.startsWith('.token.'))
     .map(([selector, properties]) => {
       const element = document.createElement('span');
       Object.assign(element.style, properties);
-      return `.${dark ? 'w2h-code-dark' : 'w2h-code-light'} .token.${selector} { ${element.style.cssText} }`;
+      // The light theme's yellow/cyan tokens need foreground shading for AA text contrast.
+      if (!dark && properties.color) element.style.color = `color-mix(in srgb, ${properties.color}, hsl(var(--foreground)) 45%)`;
+      return `.${dark ? 'w2h-code-dark' : 'w2h-code-light'} ${selector} { ${element.style.cssText} }`;
     }).join('\n'), [dark]);
   return <><style>{tokenCSS}</style><SyntaxHighlighter
     language="html"
@@ -419,7 +424,7 @@ const parseHtmlIntoBlocks = (html: string, customSpacer?: string): ContentBlock[
 };
 
 export function WordToHtmlConverter() {
-  const { theme } = useTheme();
+  const { resolvedTheme } = useTheme();
   const [inputHtml, setInputHtml] = useState("");
   const [outputFormat, setOutputFormat] = useState<OutputMode>("regular");
   const [copied, setCopied] = useState(false);
@@ -427,10 +432,11 @@ export function WordToHtmlConverter() {
   const [showValidationWarnings, setShowValidationWarnings] = useState(true);
   const [linkCheckResult, setLinkCheckResult] = useState<{ total: number; good: number; broken: number; serverErrors: number; blocked: number; goodLinks: { url: string; status: number }[]; brokenLinks: { url: string; status: number }[]; serverErrorLinks: { url: string; status: number }[]; blockedLinks: { url: string; error: string; errorMessage: string }[] } | null>(null);
   const [showLinkResults, setShowLinkResults] = useState(false);
-  const [showBlogsFeatures, setShowBlogsFeatures] = useState(false);
-  const [showShoppablesFeatures, setShowShoppablesFeatures] = useState(false);
-  const [showPreview, setShowPreview] = useState(false);
-  const [showValidationDetails, setShowValidationDetails] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
+  const [showValidation, setShowValidation] = useState(false);
+  const [showLibrary, setShowLibrary] = useState(false);
+  const [shopifyHtml, setShopifyHtml] = useState("");
+  const [showHelp, setShowHelp] = useState(false);
   const [showMaximizedOutput, setShowMaximizedOutput] = useState(false);
   const [maximizedOutputView, setMaximizedOutputView] = useState<'code' | 'preview' | 'blocks'>('code');
   const [showHeadingVisualizer, setShowHeadingVisualizer] = useState(false);
@@ -458,8 +464,10 @@ export function WordToHtmlConverter() {
 
   // Use the same defaults as the conversion and validation pipelines.
   // The custom spacer is a text setting, so it survives a mode switch.
+  // Heading labels are UI-only and reset to their defaults when entering a mode.
   useEffect(() => {
     setFeatures(previous => ({ ...resolveFeatures(outputFormat), customSpacer: previous.customSpacer }));
+    setShowHeadingVisualizer(outputFormat !== 'regular');
   }, [outputFormat]);
 
   // The spacer markup the pipeline works with. With the opt-in enabled the
@@ -496,11 +504,23 @@ export function WordToHtmlConverter() {
   const codeAreaRef = useRef<HTMLDivElement>(null);
   const modalCodeAreaRef = useRef<HTMLDivElement>(null);
   const cssTextareaRef = useRef<HTMLTextAreaElement>(null);
-  const cssResizeHandleRef = useRef<HTMLDivElement>(null);
+  const [cssResizeHandle, setCssResizeHandle] = useState<HTMLDivElement | null>(null);
   const checkLinksButtonRef = useRef<HTMLButtonElement>(null);
   const linkCheckTriggerRef = useRef<HTMLButtonElement | null>(null);
   const linkCheckAbortRef = useRef<AbortController | null>(null);
   const maximizeButtonRef = useRef<HTMLButtonElement>(null);
+  const settingsButtonRef = useRef<HTMLButtonElement>(null);
+  const backToDocumentRef = useRef<HTMLButtonElement>(null);
+  const cssTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const libraryTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const validationButtonRef = useRef<HTMLButtonElement>(null);
+  const helpButtonRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!showSettings) return;
+    settingsButtonRef.current?.closest('.w2h-workspace')?.scrollIntoView?.({ block: 'start' });
+    backToDocumentRef.current?.focus({ preventScroll: true });
+  }, [showSettings]);
 
   // Initialize Lenis smooth scroll for input and output containers
   useEffect(() => {
@@ -572,9 +592,9 @@ export function WordToHtmlConverter() {
 
   // Handle CSS textarea resizing via drag handle
   useEffect(() => {
-    if (!showCSSInput) return; // Only set up when CSS input is visible
-
-    const handleRef = cssResizeHandleRef.current;
+    // Dialog portals can mount after the controller's effects. Attach when
+    // the handle itself mounts, not just when the open flag changes.
+    const handleRef = cssResizeHandle;
     const textareaRef = cssTextareaRef.current;
     if (!handleRef || !textareaRef) return;
 
@@ -582,6 +602,8 @@ export function WordToHtmlConverter() {
     let startY = 0;
     let startHeight = 0;
     const maxHeight = window.innerHeight * 0.5;
+    const previousUserSelect = document.body.style.userSelect;
+    const previousCursor = document.body.style.cursor;
 
     const handleMouseDown = (e: MouseEvent) => {
       isResizing = true;
@@ -601,8 +623,8 @@ export function WordToHtmlConverter() {
 
     const handleMouseUp = () => {
       isResizing = false;
-      document.body.style.userSelect = '';
-      document.body.style.cursor = '';
+      document.body.style.userSelect = previousUserSelect;
+      document.body.style.cursor = previousCursor;
     };
 
     const handleTouchStart = (e: TouchEvent) => {
@@ -623,7 +645,7 @@ export function WordToHtmlConverter() {
 
     const handleTouchEnd = () => {
       isResizing = false;
-      document.body.style.userSelect = '';
+      document.body.style.userSelect = previousUserSelect;
     };
 
     handleRef.addEventListener('mousedown', handleMouseDown);
@@ -640,8 +662,9 @@ export function WordToHtmlConverter() {
       handleRef.removeEventListener('touchstart', handleTouchStart);
       document.removeEventListener('touchmove', handleTouchMove);
       document.removeEventListener('touchend', handleTouchEnd);
+      if (isResizing) handleMouseUp();
     };
-  }, [showCSSInput]);
+  }, [cssResizeHandle]);
 
   // Auto-focus the input area when component mounts
   // The container is focused first to establish focus context, then the input gets focus
@@ -1353,505 +1376,134 @@ export function WordToHtmlConverter() {
     event.preventDefault();
   };
 
-  return (
-    <div className="flex flex-col gap-3 md:gap-4 w-full max-w-full">
-      {/* Main grid: Sidebar | Input | Output */}
-      <div className="grid grid-cols-1 lg:grid-cols-[auto_1fr_1fr] gap-3 md:gap-4 w-full max-w-full min-w-0">
-        {/* Sidebar Container: Toolbar + Validation */}
-        <div className="flex flex-col gap-3 md:gap-4 min-w-0 lg:min-w-[200px] lg:max-w-[280px] lg:w-auto lg:h-full lg:overflow-y-auto">
-          {/* Mode Selection Toolbar */}
-          <div className="bg-card/50 border border-border/50 rounded-xl p-3 md:p-4 backdrop-blur-sm">
-            <div className="space-y-3 md:space-y-4">
-              <div>
-                <label className="text-sm font-medium text-foreground mb-2 block">Output Format:</label>
-                <div className="space-y-2">
-                  <label className="flex items-center gap-2 cursor-pointer p-2 rounded-md hover:bg-muted/30 transition-colors">
-                    <input
-                      type="radio"
-                      name="outputMode"
-                      value="regular"
-                      checked={outputFormat === 'regular'}
-                      onChange={(e) => setOutputFormat(e.target.value as OutputMode)}
-                      className="accent-primary"
-                    />
-                    <span className={`text-sm ${outputFormat === 'regular' ? 'text-green-700 dark:text-primary font-medium' : 'text-foreground'}`}>
-                      Regular
-                    </span>
-                  </label>
-                  <label className="flex items-center gap-2 cursor-pointer p-2 rounded-md hover:bg-muted/30 transition-colors">
-                    <input
-                      type="radio"
-                      name="outputMode"
-                      value="blogs"
-                      checked={outputFormat === 'blogs'}
-                      onChange={(e) => setOutputFormat(e.target.value as OutputMode)}
-                      className="accent-primary"
-                    />
-                    <span className={`text-sm ${outputFormat === 'blogs' ? 'text-green-700 dark:text-primary font-medium' : 'text-foreground'}`}>
-                      Blogs
-                    </span>
-                  </label>
-                  <label className="flex items-center gap-2 cursor-pointer p-2 rounded-md hover:bg-muted/30 transition-colors">
-                    <input
-                      type="radio"
-                      name="outputMode"
-                      value="shoppables"
-                      checked={outputFormat === 'shoppables'}
-                      onChange={(e) => setOutputFormat(e.target.value as OutputMode)}
-                      className="accent-primary"
-                    />
-                    <span className={`text-sm ${outputFormat === 'shoppables' ? 'text-green-700 dark:text-primary font-medium' : 'text-foreground'}`}>
-                      Shoppables
-                    </span>
-                  </label>
-                </div>
-              </div>
+  const openCSS = (event: ReactMouseEvent<HTMLButtonElement>) => {
+    cssTriggerRef.current = event.currentTarget;
+    setShowCSSInput(true);
+  };
 
-              {/* Custom CSS Input Section - Positioned after output format */}
-              {showCSSInput && (
-                <div className="mt-3 p-3 bg-muted/20 border border-border/50 rounded-lg">
-                  <div className="flex items-center justify-between mb-2 flex-shrink-0">
-                    <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Custom CSS</span>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => setCustomCSS("")}
-                      disabled={!customCSS.trim()}
-                      className="h-6 w-6 p-0"
-                      title="Clear CSS"
-                    >
-                      <X className="h-3 w-3" />
-                    </Button>
-                  </div>
-                  <div className="flex items-center gap-2 mb-2">
-                    <Checkbox
-                      id="wrap-style-tags"
-                      checked={wrapWithStyleTags}
-                      onCheckedChange={(checked) => setWrapWithStyleTags(checked as boolean)}
-                      className="h-4 w-4"
-                    />
-                    <label htmlFor="wrap-style-tags" className="text-xs text-muted-foreground cursor-pointer">
-                      Wrap with &lt;style&gt;&lt;/style&gt;
-                    </label>
-                  </div>
-                  <div className="relative border border-border/50 rounded overflow-hidden bg-background/80">
-                    <textarea
-                      ref={cssTextareaRef}
-                      data-lenisignore
-                      value={customCSS}
-                      onChange={(e) => setCustomCSS(e.target.value)}
-                      placeholder="Paste your custom CSS here... (e.g., body { font-size: 16px; } h1 { color: blue; })"
-                      className="w-full p-2 text-xs bg-background/80 overflow-y-auto overflow-x-hidden resize-none focus:outline-none focus:ring-2 focus:ring-primary/20 font-mono"
-                      style={{
-                        color: 'hsl(var(--foreground))',
-                        fontSize: '0.75rem',
-                        lineHeight: '1.5',
-                        fontFamily: 'var(--font-mono)',
-                        height: `${cssInputHeight}px`,
-                      }}
-                    />
-                    {/* Resize Handle */}
-                    <div
-                      ref={cssResizeHandleRef}
-                      className="h-1.5 bg-border/30 hover:bg-primary/50 cursor-ns-resize transition-colors w-full flex items-center justify-center"
-                      title="Drag to resize"
-                    >
-                      <div className="w-8 h-0.5 bg-muted-foreground/30 rounded-full" />
-                    </div>
-                  </div>
-                </div>
-              )}
+  const closeSettings = () => {
+    setShowSettings(false);
+    settingsButtonRef.current?.focus({ preventScroll: true });
+  };
 
-              {/* Feature toggles for all modes - Regular shows disabled/unchecked by default */}
-              {(outputFormat === 'regular' || outputFormat === 'blogs' || outputFormat === 'shoppables') && (
-                <Collapsible open={outputFormat === 'shoppables' ? showShoppablesFeatures : showBlogsFeatures} onOpenChange={outputFormat === 'shoppables' ? setShowShoppablesFeatures : setShowBlogsFeatures}>
-                  <CollapsibleTrigger className="flex items-center justify-between w-full p-2 text-sm font-medium hover:bg-muted/30 rounded-md transition-colors">
-                    <span>
-                      {outputFormat === 'regular' ? 'Features:' : 
-                       outputFormat === 'blogs' ? 'Blogs Features:' : 'Shoppables Features:'}
-                    </span>
-                    <ChevronDown className={`h-4 w-4 transition-transform ${(outputFormat === 'shoppables' ? showShoppablesFeatures : showBlogsFeatures) ? 'rotate-180' : ''}`} />
-                  </CollapsibleTrigger>
-                  <CollapsibleContent className="mt-2 space-y-2">
-                    {outputFormat === 'regular' && (
-                      <p className="text-xs text-muted-foreground mb-2">
-                        Enable features manually for Regular mode output
-                      </p>
-                    )}
-                    {/* Checkboxes for Regular mode - only show specific features */}
-                    {outputFormat === 'regular' && (
-                      <>
-                        <label className="flex items-center space-x-2 cursor-pointer">
-                          <Checkbox
-                            checked={features.headingStrong !== false}
-                            onCheckedChange={(checked) => setFeatures({ ...features, headingStrong: checked as boolean })}
-                          />
-                          <span className="text-sm">Heading Strong Tags</span>
-                        </label>
-                        <label className="flex items-center space-x-2 cursor-pointer">
-                          <Checkbox
-                            checked={features.linkAttributes !== false}
-                            onCheckedChange={(checked) => setFeatures({ ...features, linkAttributes: checked as boolean })}
-                          />
-                          <span className="text-sm">Link Attributes</span>
-                        </label>
-                        <label className="flex items-center space-x-2 cursor-pointer">
-                          <Checkbox
-                            checked={features.spacing !== false}
-                            onCheckedChange={(checked) => setFeatures({ ...features, spacing: checked as boolean })}
-                          />
-                          <span className="text-sm">Spacing Rules</span>
-                        </label>
-                        <label className="flex items-center space-x-2 cursor-pointer">
-                          <Checkbox
-                            checked={features.relativePaths === true}
-                            onCheckedChange={(checked) => setFeatures({ ...features, relativePaths: checked as boolean })}
-                          />
-                          <span className="text-sm">Relative Paths</span>
-                        </label>
-                        <label className="flex items-center space-x-2 cursor-pointer">
-                          <Checkbox
-                            checked={features.olHeaderConversion !== false}
-                            onCheckedChange={(checked) => setFeatures({ ...features, olHeaderConversion: checked as boolean })}
-                          />
-                          <span className="text-sm">OL Header Conversion</span>
-                        </label>
-                      </>
-                    )}
-                    {/* Checkboxes for Blogs and Shoppables modes - show all features */}
-                    {(outputFormat === 'blogs' || outputFormat === 'shoppables') && (
-                      <>
-                        <label className="flex items-center space-x-2 cursor-pointer">
-                          <Checkbox
-                            checked={features.headingStrong !== false}
-                            onCheckedChange={(checked) => setFeatures({ ...features, headingStrong: checked as boolean })}
-                          />
-                          <span className="text-sm">Heading Strong Tags</span>
-                        </label>
-                        {/* Only show Key Takeaways and H1 Removal for Blogs mode, not Shoppables */}
-                        {outputFormat === 'blogs' && (
-                          <>
-                            <label className="flex items-center space-x-2 cursor-pointer">
-                              <Checkbox
-                                checked={features.keyTakeaways !== false}
-                                onCheckedChange={(checked) => setFeatures({ ...features, keyTakeaways: checked as boolean })}
-                              />
-                              <span className="text-sm">Key Takeaways Formatting</span>
-                            </label>
-                            <label className="flex items-center space-x-2 cursor-pointer">
-                              <Checkbox
-                                checked={features.h1Removal !== false}
-                                onCheckedChange={(checked) => setFeatures({ ...features, h1Removal: checked as boolean })}
-                              />
-                              <span className="text-sm">Remove article title after Key Takeaways</span>
-                            </label>
-                          </>
-                        )}
-                        <label className="flex items-center space-x-2 cursor-pointer">
-                          <Checkbox
-                            checked={features.linkAttributes !== false}
-                            onCheckedChange={(checked) => setFeatures({ ...features, linkAttributes: checked as boolean })}
-                          />
-                          <span className="text-sm">Link Attributes</span>
-                        </label>
-                        <label className="flex items-center space-x-2 cursor-pointer">
-                          <Checkbox
-                            checked={features.spacing !== false}
-                            onCheckedChange={(checked) => setFeatures({ ...features, spacing: checked as boolean })}
-                          />
-                          <span className="text-sm">Spacing Rules</span>
-                        </label>
-                        <label className="flex items-center space-x-2 cursor-pointer">
-                          <Checkbox
-                            checked={features.paragraphSpacing === true}
-                            onCheckedChange={(checked) => setFeatures({ ...features, paragraphSpacing: checked as boolean })}
-                          />
-                          <span className="text-sm">Paragraph Spacing</span>
-                        </label>
-                        <label className="flex items-center space-x-2 cursor-pointer">
-                          <Checkbox
-                            checked={features.relativePaths === true}
-                            onCheckedChange={(checked) => setFeatures({ ...features, relativePaths: checked as boolean })}
-                          />
-                          <span className="text-sm">Relative Paths</span>
-                        </label>
-                        <label className="flex items-center space-x-2 cursor-pointer">
-                          <Checkbox
-                            checked={features.olHeaderConversion !== false}
-                            onCheckedChange={(checked) => setFeatures({ ...features, olHeaderConversion: checked as boolean })}
-                          />
-                          <span className="text-sm">OL Header Conversion</span>
-                        </label>
-                        <label className="flex items-center space-x-2 cursor-pointer">
-                          <Checkbox
-                            checked={features.sourcesNormalize !== false}
-                            onCheckedChange={(checked) => setFeatures({ ...features, sourcesNormalize: checked as boolean })}
-                          />
-                          <span className="text-sm">Normalize Sources</span>
-                        </label>
-                        {features.sourcesNormalize !== false && (
-                          <label className="flex items-center space-x-2 cursor-pointer pl-6">
-                            <Checkbox
-                              checked={features.sourcesItalic !== false}
-                              onCheckedChange={(checked) => setFeatures({ ...features, sourcesItalic: checked as boolean })}
-                            />
-                            <span className="text-sm">Sources Italic</span>
-                          </label>
-                        )}
-                        <label className="flex items-center space-x-2 cursor-pointer">
-                          <Checkbox
-                            checked={features.disclaimerNormalize !== false}
-                            onCheckedChange={(checked) => setFeatures({ ...features, disclaimerNormalize: checked as boolean })}
-                          />
-                          <span className="text-sm">Normalize Disclaimer</span>
-                        </label>
-                        <label className="flex items-center space-x-2 cursor-pointer">
-                          <Checkbox
-                            checked={features.removeSourcesLinks !== false}
-                            onCheckedChange={(checked) => setFeatures({ ...features, removeSourcesLinks: checked as boolean })}
-                          />
-                          <span className="text-sm">Remove Links in Sources</span>
-                        </label>
-                        <label className="flex items-center space-x-2 cursor-pointer">
-                          <Checkbox
-                            checked={features.wrapLinksStrongUnderline === true}
-                            onCheckedChange={(checked) => setFeatures({ ...features, wrapLinksStrongUnderline: checked as boolean })}
-                          />
-                          <span className="text-sm">Wrap Links Strong &amp; Underline</span>
-                        </label>
-                      </>
-                    )}
-                    {outputFormat === 'shoppables' && (
-                      <>
-                    <label className="flex items-center space-x-2 cursor-pointer">
-                      <Checkbox
-                        checked={features.brBeforeReadMore === true}
-                        onCheckedChange={(checked) => setFeatures({ ...features, brBeforeReadMore: checked as boolean })}
-                      />
-                      <span className="text-sm">Add BR Before Read More</span>
-                    </label>
-                    <label className="flex items-center space-x-2 cursor-pointer">
-                      <Checkbox
-                        checked={features.brBeforeSources === true}
-                        onCheckedChange={(checked) => setFeatures({ ...features, brBeforeSources: checked as boolean })}
-                      />
-                      <span className="text-sm">Add BR Before Sources</span>
-                    </label>
-                    <label className="flex items-center space-x-2 cursor-pointer">
-                      <Checkbox
-                        checked={features.tablesToLists === true}
-                        onCheckedChange={(checked) => setFeatures({ ...features, tablesToLists: checked as boolean })}
-                      />
-                      <span className="text-sm">Convert Tables to Lists</span>
-                    </label>
-                      </>
-                    )}
-                    {/* Custom spacer - replaces the default <p>&nbsp;</p> spacer */}
-                    {(features.spacing !== false || features.paragraphSpacing === true) && (
-                      <div className="mt-2 p-2 bg-muted/20 border border-border/50 rounded-lg">
-                        <div className="flex items-center justify-between mb-2 flex-shrink-0">
-                          <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Custom Spacer</span>
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => setFeatures({ ...features, customSpacer: '' })}
-                            disabled={!features.customSpacer?.trim()}
-                            className="h-6 w-6 p-0"
-                            title="Reset to the default spacer"
-                          >
-                            <X className="h-3 w-3" />
-                          </Button>
-                        </div>
-                        <input
-                          type="text"
-                          data-lenisignore
-                          aria-label="Custom Spacer"
-                          value={features.customSpacer ?? ''}
-                          onChange={(e) => setFeatures({ ...features, customSpacer: e.target.value })}
-                          placeholder={'<div style="height:10px;"></div>'}
-                          spellCheck={false}
-                          className="w-full p-2 text-xs bg-background/80 border border-border/50 rounded focus:outline-none focus:ring-2 focus:ring-primary/20 font-mono"
-                          style={{
-                            color: 'hsl(var(--foreground))',
-                            fontFamily: 'var(--font-mono)',
-                          }}
-                        />
-                        <p className="text-xs text-muted-foreground mt-2">
-                          Replaces the default <code>&lt;p&gt;&amp;nbsp;&lt;/p&gt;</code> spacer. Leave empty to keep the default.
-                        </p>
-                        <p className="text-xs text-muted-foreground mt-1">
-                          {sanitizeSpacer
-                            ? 'The markup is sanitised before it is used.'
-                            : 'The markup is inserted verbatim and is not sanitised. It is copied into the published HTML.'}
-                        </p>
-                        <p className="text-xs text-muted-foreground mt-1">Previews always remove executable markup; copied HTML follows this setting.</p>
-                        {spacerWarnings.length > 0 && (
-                          <div role="alert" className="mt-2 flex items-start gap-2 text-xs text-yellow-600 dark:text-yellow-500">
-                            <AlertTriangle className="h-3.5 w-3.5 mt-0.5 flex-shrink-0" />
-                            <div>
-                              <p>
-                                Warning: this spacer markup can run code when the published HTML is rendered.
-                                {sanitizeSpacer ? '' : ' It is inserted verbatim and is not sanitised.'}
-                              </p>
-                              <ul className="list-disc pl-4 mt-1">
-                                {spacerWarnings.map(warning => (
-                                  <li key={warning}>{warning}</li>
-                                ))}
-                              </ul>
-                            </div>
-                          </div>
-                        )}
-                        {spacerStatus.sanitizerChanged && (
-                          <p className="text-xs text-muted-foreground mt-2">
-                            The sanitizer changed the markup, so a different spacer is used than the one you entered.
-                          </p>
-                        )}
-                        {spacerStatus.usesDefault && (
-                          <p className="text-xs text-muted-foreground mt-2">
-                            The markup is not a single element, so the default spacer is used.
-                          </p>
-                        )}
-                        <label className="flex items-center space-x-2 cursor-pointer mt-2">
-                          <Checkbox
-                            checked={sanitizeSpacer}
-                            onCheckedChange={(checked) => setSanitizeSpacer(checked as boolean)}
-                          />
-                          <span className="text-xs">Sanitize the spacer markup</span>
-                        </label>
-                      </div>
-                    )}
-                    {outputFormat === 'blogs' && (
-                      <>
-                        <label className="flex items-center space-x-2 cursor-pointer mt-2">
-                          <Checkbox
-                            checked={imageLibraryEnabled}
-                            onCheckedChange={(checked) => setImageLibraryEnabled(checked as boolean)}
-                          />
-                          <span className="text-sm">Image Library (Shopify)</span>
-                        </label>
-                        {imageLibraryEnabled && (
-                          <ImageLibraryPanel library={imageLibrary} onChange={setImageLibrary} />
-                        )}
-                      </>
-                    )}
-                  </CollapsibleContent>
-                </Collapsible>
-              )}
-
-              {/* Feature toggles for Shoppables mode - REMOVED, now unified above */}
+  // Both output surfaces use the same actions and sanitized block previews.
+  const renderBlocks = () => (
+    <div className="w2h-blocks output-preview" onCopy={handlePreviewCopy}>
+      {contentBlocks.length > 0 ? contentBlocks.map((block, index) => (
+        <div key={block.id} className="w2h-block group">
+          <div className="w2h-block-header">
+            <span>
+              <span className="w2h-block-number">{String(index + 1).padStart(2, '0')}</span>
+              <span>{({ heading: 'Heading', content: 'Content', image: 'Image', disclaimer: 'Disclaimer', sources: 'Sources', readmore: 'Read More' })[block.type]}</span>
+            </span>
+            <div className="w2h-toolbar-actions">
+              <WordToHtmlAction title="Copy as formatted HTML" onClick={() => copyBlock(block, index, true)}>
+                {copiedBlockId === `${block.id}-formatted` ? <Check /> : <Copy />}
+              </WordToHtmlAction>
+              <WordToHtmlAction title="Copy as HTML code with CSS" onClick={() => copyBlock(block, index, false)}>
+                {copiedBlockId === `${block.id}-html` ? <Check /> : <Code />}
+              </WordToHtmlAction>
             </div>
           </div>
-
-          {/* Validation Panel */}
-          {validationResults && (
-            <div className="bg-card/50 border border-border/50 rounded-xl p-3 md:p-4 backdrop-blur-sm mt-3 md:mt-4">
-              <div className="flex items-center gap-2 mb-3">
-                <div className="p-1.5 rounded bg-primary/10">
-                  <CheckCircle2 className="h-4 w-4 text-primary" />
-                </div>
-                <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Validation</span>
-              </div>
-          <div className="space-y-3">
-            {/* Summary */}
-            <div className={`p-3 rounded-lg border ${
-              validationResults.summary.failed === 0
-                ? 'bg-green-500/10 border-green-500/30'
-                : validationResults.summary.passed > 0
-                ? 'bg-yellow-500/10 border-yellow-500/30'
-                : 'bg-red-500/10 border-red-500/30'
-            }`}>
-              <div className={`font-semibold mb-1 ${
-                validationResults.summary.failed === 0
-                  ? 'text-green-800 dark:text-green-500'
-                  : validationResults.summary.passed > 0
-                  ? 'text-yellow-500'
-                  : 'text-red-500'
-              }`}>
-                {outputFormat.toUpperCase()} Mode Validation
-              </div>
-              <div className="flex gap-4 text-xs text-muted-foreground">
-                <span>Total: {validationResults.summary.total}</span>
-                <span className="text-green-800 dark:text-green-500">Passed: {validationResults.summary.passed}</span>
-                {validationResults.summary.failed > 0 && (
-                  <span className="text-red-500">Failed: {validationResults.summary.failed}</span>
-                )}
-                <span>
-                  Success Rate: {validationResults.summary.total > 0 
-                    ? ((validationResults.summary.passed / validationResults.summary.total) * 100).toFixed(1)
-                    : 0}%
-                </span>
-              </div>
-            </div>
-
-            {/* Details Toggle */}
-            <Collapsible open={showValidationDetails} onOpenChange={setShowValidationDetails}>
-              <CollapsibleTrigger className="flex items-center justify-between w-full p-2 text-sm font-medium hover:bg-muted/30 rounded transition-colors">
-                <span>Details</span>
-                {showValidationDetails ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
-              </CollapsibleTrigger>
-              <CollapsibleContent className="mt-2 space-y-2">
-                {validationResults.results.map((result, index) => (
-                  <div
-                    key={index}
-                    className={`p-3 rounded border-l-3 ${
-                      result.passed
-                        ? 'bg-green-500/5 border-l-green-500'
-                        : 'bg-red-500/5 border-l-red-500'
-                    }`}
-                  >
-                    <div className="flex items-center gap-2 mb-1">
-                      <div className={`w-2 h-2 rounded-full ${
-                        result.passed ? 'bg-green-500' : 'bg-red-500'
-                      }`} />
-                      <span className="font-medium text-sm">{result.feature}</span>
-                    </div>
-                    <div className="text-xs text-muted-foreground ml-4 mb-1">
-                      {result.message}
-                    </div>
-                    {result.details && result.details.length > 0 && (
-                      <div className="text-xs font-mono text-muted-foreground ml-4 mt-1">
-                        {result.details.join(', ')}
-                      </div>
-                    )}
-                  </div>
-                ))}
-              </CollapsibleContent>
-            </Collapsible>
-          </div>
-            </div>
-          )}
+          <div className="w2h-block-content" dangerouslySetInnerHTML={{ __html: blockPreviews[index] }} />
         </div>
+      )) : <p className="w2h-note py-8">No content blocks to display</p>}
+    </div>
+  );
 
-        {/* Input Section */}
-        <div className="relative flex flex-col bg-card/50 border border-border/50 rounded-xl p-3 md:p-4 backdrop-blur-sm min-w-0 max-w-full lg:h-[calc(100vh-280px)] lg:min-h-[400px] lg:max-h-[700px]">
-          <div className="flex items-center justify-between mb-3 flex-shrink-0">
-            <div className="flex items-center gap-2">
-              <div className="p-1.5 rounded bg-muted">
-                <FileText className="h-4 w-4 text-muted-foreground" />
-              </div>
-              <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Input</span>
+  const renderOutputControls = (
+    view: typeof outputView,
+    onViewChange: (view: typeof outputView) => void,
+    maximized = false,
+  ) => (
+    <>
+      <div className="w2h-toolbar-actions w2h-view-tabs" role="group" aria-label="Output view">
+        <WordToHtmlAction title="Code" aria-pressed={view === 'code'} onClick={() => onViewChange('code')}><Code /></WordToHtmlAction>
+        <WordToHtmlAction title="Preview" aria-pressed={view === 'preview'} onClick={() => onViewChange('preview')}><Eye /></WordToHtmlAction>
+        <WordToHtmlAction title={maximized ? 'Blocks' : 'Copy blocks'} aria-label="Blocks" disabled={contentBlocks.length === 0} aria-pressed={view === 'blocks'} onClick={() => onViewChange('blocks')}><Layers2 /></WordToHtmlAction>
+      </div>
+      <div className="w2h-toolbar-actions">
+        <div className="w2h-toolbar-actions w2h-secondary-actions">
+          {view !== 'code' && <WordToHtmlAction title={showHeadingVisualizer ? 'Hide Heading Labels' : 'Show Heading Labels'} aria-pressed={showHeadingVisualizer} onClick={() => setShowHeadingVisualizer(previous => !previous)}><Hash /></WordToHtmlAction>}
+          {view === 'preview' && validationResults && validationResults.summary.failed > 0 && (
+            <WordToHtmlAction title={showValidationWarnings ? 'Hide Validation Warnings' : 'Show Validation Warnings'} aria-pressed={showValidationWarnings} onClick={() => setShowValidationWarnings(previous => !previous)}><AlertTriangle /></WordToHtmlAction>
+          )}
+          {!maximized && <WordToHtmlAction title="Add Custom CSS" aria-label="Custom CSS" onClick={openCSS}><Braces />{customCSS.trim() && <span className="w2h-indicator" />}</WordToHtmlAction>}
+          <WordToHtmlAction ref={maximized ? undefined : checkLinksButtonRef} title="Check Links" aria-label={linkCheckLabel} aria-busy={checkingLinks} disabled={!previewHtml || checkingLinks} onClick={checkLinks}>{linkCheckIcon}</WordToHtmlAction>
+          {!maximized && <WordToHtmlAction ref={maximizeButtonRef} title="Maximize Output" disabled={!outputHtml} onClick={() => { setMaximizedOutputView(outputView); setShowMaximizedOutput(true); }}><Maximize2 /></WordToHtmlAction>}
+        </div>
+        <div className="w2h-copy-actions">
+          <WordToHtmlAction className="w2h-copy-primary" title={view === 'preview' ? 'Copy Formatted HTML' : customCSS.trim() ? 'Copy HTML with CSS' : 'Copy HTML'} disabled={!outputHtml} onClick={() => copyOutput(view === 'preview')}>
+            {copied ? <Check /> : <Copy />}
+          </WordToHtmlAction>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <WordToHtmlAction title="Copy options" className="w2h-copy-menu-trigger" disabled={!outputHtml}><ChevronDown /></WordToHtmlAction>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w2h-surface w2h-copy-menu">
+              <DropdownMenuItem onSelect={() => copyOutput(true)}><Copy />Copy formatted HTML</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => copyOutput(false)}><Code />Copy HTML{customCSS.trim() ? ' with CSS' : ''}</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
+      </div>
+    </>
+  );
+
+  return (
+    <TooltipProvider delayDuration={250}>
+    <div className={`w2h-surface w2h-workspace${showSettings ? ' is-configuring' : ''}`}>
+      <a href="#word-document" className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:bg-background focus:p-3">Skip to document</a>
+      <div className="w2h-app-header">
+        <div className="w2h-brand">
+          <Tooltip>
+            <TooltipTrigger asChild><a href={`${import.meta.env.BASE_URL}tools/`} aria-label="All tools" title="All tools"><Code2 /></a></TooltipTrigger>
+            <TooltipPortal><TooltipContent className="w2h-surface w2h-tooltip">All tools</TooltipContent></TooltipPortal>
+          </Tooltip>
+          <h1>Word to HTML</h1>
+        </div>
+      </div>
+      <div className="w2h-main">
+      <div className="w2h-editors">
+        <section className="w2h-editor w2h-document" aria-label="Document">
+          <div className="w2h-toolbar" aria-label="Document toolbar">
+            <div className="w2h-toolbar-actions">
+              <fieldset className="w2h-mode-selector">
+                <legend className="sr-only">Output format</legend>
+                <div className="w2h-mode-options">
+                  {([
+                    ['regular', 'Regular', FileText],
+                    ['blogs', 'Blogs', Newspaper],
+                    ['shoppables', 'Shoppables', ShoppingBag],
+                  ] as const).map(([mode, label, Icon]) => (
+                    <Tooltip key={mode}>
+                      <label className="w2h-mode-option">
+                        <TooltipTrigger asChild>
+                          <input type="radio" name="outputMode" value={mode} aria-label={label} title={label} checked={outputFormat === mode} onChange={() => setOutputFormat(mode)} />
+                        </TooltipTrigger>
+                        <span aria-hidden="true"><Icon /></span>
+                      </label>
+                      <TooltipPortal><TooltipContent className="w2h-surface w2h-tooltip">{label}</TooltipContent></TooltipPortal>
+                    </Tooltip>
+                  ))}
+                </div>
+              </fieldset>
+              <Separator orientation="vertical" className="mx-2 h-5" />
+              <WordToHtmlAction title="Settings" ref={settingsButtonRef} aria-controls="w2h-settings" aria-expanded={showSettings} onClick={() => showSettings ? closeSettings() : setShowSettings(true)}><Settings2 /></WordToHtmlAction>
             </div>
-            {inputHtml && (
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={clearInput}
-                className="h-8 w-8 p-0"
-                title="Clear"
-              >
-                <X className="h-4 w-4" />
-              </Button>
-            )}
+            <WordToHtmlAction title="Clear" aria-label="Clear document" disabled={!inputHtml} onClick={clearInput}><X /></WordToHtmlAction>
           </div>
           <div
             ref={inputAreaRef}
+            id="word-document"
             contentEditable
             role="textbox"
             aria-label="Word document content"
             aria-multiline="true"
+            hidden={showSettings}
             tabIndex={0}
-            data-placeholder="Paste your Word document content here..."
-            className="flex-1 min-h-[200px] max-h-[50vh] lg:max-h-[calc(100vh-380px)] p-4 text-sm bg-background/80 border border-border/50 rounded-lg overflow-y-auto overflow-x-hidden resize-none focus:outline-none focus:ring-2 focus:ring-primary/20 input-editable"
+            data-placeholder="Paste from Word…"
+            className="w2h-input input-editable"
             style={{
               whiteSpace: 'pre-wrap',
               wordBreak: 'break-word',
@@ -1864,7 +1516,7 @@ export function WordToHtmlConverter() {
           <style>{`
             [contenteditable][data-placeholder]:empty:before {
               content: attr(data-placeholder);
-              color: hsl(var(--muted-foreground) / 0.4);
+              color: hsl(var(--muted-foreground));
               pointer-events: none;
             }
             .input-editable,
@@ -1887,159 +1539,58 @@ export function WordToHtmlConverter() {
               -webkit-text-fill-color: hsl(var(--foreground)) !important;
             }
           `}</style>
-        </div>
+          <div
+            id="w2h-settings"
+            role="region"
+            aria-label="Settings"
+            className="w2h-settings-panel"
+            hidden={!showSettings}
+            onKeyDown={event => {
+              // Sibling dialogs handle their own Escape; a tooltip must not swallow this panel's.
+              if (event.key === 'Escape') {
+                event.preventDefault();
+                event.stopPropagation();
+                closeSettings();
+              }
+            }}
+          >
+            {showSettings && <>
+              <div className="w2h-settings-header">
+                <WordToHtmlAction ref={backToDocumentRef} title="Back to document" onClick={closeSettings}><ArrowLeft /></WordToHtmlAction>
+                <h2>Settings</h2>
+                <span className="w2h-note">Live updates</span>
+              </div>
+              <WordToHtmlSettings
+                mode={outputFormat}
+                features={features}
+                onChange={setFeatures}
+                onReset={() => setFeatures(previous => ({ ...resolveFeatures(outputFormat), customSpacer: previous.customSpacer }))}
+                sanitizeSpacer={sanitizeSpacer}
+                onSanitizeSpacer={setSanitizeSpacer}
+                spacerWarnings={spacerWarnings}
+                spacerStatus={spacerStatus}
+                imageLibraryEnabled={imageLibraryEnabled}
+                onImageLibraryEnabled={setImageLibraryEnabled}
+                imageCount={imageLibrary.length}
+                onOpenLibrary={event => { libraryTriggerRef.current = event.currentTarget; setShowLibrary(true); }}
+              />
+            </>}
+          </div>
+          <div className="w2h-editor-footer" hidden={showSettings}><span>{outputFormat === 'regular' ? 'Regular' : outputFormat === 'blogs' ? 'Blogs' : 'Shoppables'}</span><FileText aria-hidden="true" /></div>
+        </section>
 
         {/* Output Section */}
-        <div className="flex flex-col bg-card/50 border border-border/50 rounded-xl p-3 md:p-4 backdrop-blur-sm min-w-0 max-w-full lg:h-[calc(100vh-280px)] lg:min-h-[400px] lg:max-h-[700px]">
-          <div className="flex flex-wrap items-center justify-between gap-2 mb-3 flex-shrink-0">
-            <div className="flex items-center gap-2">
-              <div className="p-1.5 rounded bg-primary/10">
-                <Code className="h-4 w-4 text-primary" />
-              </div>
-              <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Output</span>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-1">
-              {/* View Toggle - Code/Preview/Blocks */}
-              <div className="flex items-center bg-muted/50 rounded-md p-0.5 mr-1">
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => {
-                    setOutputView('code');
-                    setShowPreview(false);
-                  }}
-                  className={`h-7 w-7 p-0 rounded ${
-                    outputView === 'code' ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:bg-muted/30'
-                  }`}
-                  title="Code"
-                >
-                  <Code className="h-3.5 w-3.5" />
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => {
-                    setOutputView('preview');
-                    setShowPreview(true);
-                  }}
-                  className={`h-7 w-7 p-0 rounded ${
-                    outputView === 'preview' ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:bg-muted/30'
-                  }`}
-                  title="Preview"
-                >
-                  <Eye className="h-3.5 w-3.5" />
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => {
-                    setOutputView('blocks');
-                    setShowPreview(false);
-                  }}
-                  disabled={contentBlocks.length === 0}
-                  className={`h-7 w-7 p-0 rounded ${
-                    outputView === 'blocks' ? 'bg-primary text-primary-foreground' : contentBlocks.length === 0 ? 'text-muted-foreground/50 cursor-not-allowed' : 'text-muted-foreground hover:bg-muted/30'
-                  }`}
-                  title={contentBlocks.length === 0 ? "No blocks to display" : "Copy blocks"}
-                >
-                  <ShoppingBag className="h-3.5 w-3.5" />
-                </Button>
-              </div>
-              {/* Heading Visualizer Toggle - for Preview and Blocks */}
-              {(outputView === 'preview' || outputView === 'blocks') && (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setShowHeadingVisualizer(!showHeadingVisualizer)}
-                  className={`h-7 w-7 p-0 ml-1 ${
-                    showHeadingVisualizer ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:bg-muted/30'
-                  }`}
-                  title={showHeadingVisualizer ? 'Hide Heading Labels' : 'Show Heading Labels'}
-                >
-                  <Hash className="h-3.5 w-3.5" />
-                </Button>
-              )}
-              {/* Validation Warnings Toggle */}
-              {showPreview && validationResults && validationResults.summary.failed > 0 && (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setShowValidationWarnings(!showValidationWarnings)}
-                  className={`h-7 w-7 p-0 ml-1 ${
-                    showValidationWarnings ? 'bg-yellow-500 text-white' : 'text-muted-foreground hover:bg-muted/30'
-                  }`}
-                  title={showValidationWarnings ? 'Hide Validation Warnings' : 'Show Validation Warnings'}
-                >
-                  <AlertTriangle className="h-3.5 w-3.5" />
-                </Button>
-              )}
-              {/* Custom CSS Toggle */}
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => setShowCSSInput(!showCSSInput)}
-                className={`h-8 w-8 p-0 ml-1 ${
-                  showCSSInput ? 'bg-primary text-primary-foreground' : customCSS.trim() ? 'bg-green-500/20 text-green-500 border-green-500/30' : 'text-muted-foreground hover:bg-muted/30'
-                }`}
-                title={showCSSInput ? 'Hide CSS Input' : 'Add Custom CSS'}
-              >
-                <Braces className="h-4 w-4" />
-              </Button>
-              {/* Maximize Button */}
-              <Button
-                ref={maximizeButtonRef}
-                variant="outline"
-                size="sm"
-                onClick={() => {
-                  setMaximizedOutputView(outputView);
-                  setShowMaximizedOutput(true);
-                }}
-                disabled={!outputHtml}
-                className="h-8 w-8 p-0"
-                title="Maximize Output"
-              >
-                <Maximize2 className="h-4 w-4" />
-              </Button>
-              {/* Copy Button */}
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => copyOutput(showPreview)}
-                disabled={!outputHtml}
-                className="h-8 w-8 p-0"
-                title={showPreview ? "Copy Formatted HTML" : customCSS.trim() ? "Copy HTML with CSS" : "Copy HTML"}
-              >
-                {copied ? (
-                  <Check className="h-4 w-4 text-green-500" />
-                ) : (
-                  <Copy className="h-4 w-4" />
-                )}
-              </Button>
-              {/* Check Links Button */}
-              <Button
-                ref={checkLinksButtonRef}
-                variant="outline"
-                size="sm"
-                onClick={checkLinks}
-                disabled={!previewHtml || checkingLinks}
-                className="h-8 w-8 p-0"
-                title="Check Links"
-                aria-label={linkCheckLabel}
-                aria-busy={checkingLinks}
-              >
-                {linkCheckIcon}
-              </Button>
-            </div>
+        <section className="w2h-editor w2h-output" aria-label="Output">
+          <div className="w2h-toolbar w2h-output-toolbar" aria-label="Output toolbar">
+            {renderOutputControls(outputView, setOutputView)}
           </div>
-          {/* Output Container - matches original structure */}
-          <div className="relative flex-1 min-h-[200px] max-h-[50vh] lg:max-h-[calc(100vh-380px)] w-full overflow-hidden">
+          <div className="w2h-output-content">
             {/* Preview Area - matches .output-area from original */}
             {/* Using h-full instead of absolute to properly calculate scroll height */}
             <div
               ref={outputPreviewRef}
               onCopy={handlePreviewCopy}
-              className={`h-full pl-8 pr-4 pt-4 pb-4 border border-border/50 rounded-lg overflow-y-auto overflow-x-auto bg-background/80 output-preview ${
+              className={`w2h-view output-preview ${
                 outputView === 'preview' ? 'block' : 'hidden'
               }`}
               style={{
@@ -2070,7 +1621,7 @@ export function WordToHtmlConverter() {
                 position: absolute;
                 top: -0.25rem;
                 left: -2rem;
-                background: hsl(var(--destructive));
+                background: var(--w2h-heading-red);
                 color: white;
                 font-size: 0.6rem;
                 font-weight: bold;
@@ -2095,7 +1646,7 @@ export function WordToHtmlConverter() {
                 position: absolute;
                 top: -0.25rem;
                 left: -2rem;
-                background: hsl(var(--syntax-orange));
+                background: var(--w2h-heading-orange);
                 color: hsl(var(--foreground));
                 font-size: 0.6rem;
                 font-weight: bold;
@@ -2120,7 +1671,7 @@ export function WordToHtmlConverter() {
                 position: absolute;
                 top: -0.25rem;
                 left: -2rem;
-                background: hsl(var(--syntax-yellow));
+                background: var(--w2h-heading-yellow);
                 color: hsl(var(--foreground));
                 font-size: 0.6rem;
                 font-weight: bold;
@@ -2145,7 +1696,7 @@ export function WordToHtmlConverter() {
                 position: absolute;
                 top: -0.25rem;
                 left: -2rem;
-                background: hsl(var(--syntax-green));
+                background: var(--w2h-heading-green);
                 color: hsl(var(--foreground));
                 font-size: 0.6rem;
                 font-weight: bold;
@@ -2170,7 +1721,7 @@ export function WordToHtmlConverter() {
                 position: absolute;
                 top: -0.25rem;
                 left: -2rem;
-                background: hsl(var(--syntax-blue));
+                background: var(--w2h-heading-blue);
                 color: white;
                 font-size: 0.6rem;
                 font-weight: bold;
@@ -2195,7 +1746,7 @@ export function WordToHtmlConverter() {
                 position: absolute;
                 top: -0.25rem;
                 left: -2rem;
-                background: hsl(var(--syntax-purple));
+                background: var(--w2h-heading-purple);
                 color: white;
                 font-size: 0.6rem;
                 font-weight: bold;
@@ -2321,8 +1872,11 @@ export function WordToHtmlConverter() {
             {/* Code Area */}
             <div
               ref={codeAreaRef}
+              role="region"
+              aria-label="HTML code"
+              tabIndex={0}
               data-lenisignore
-              className={`h-full border border-border/50 rounded-lg overflow-y-auto overflow-x-auto bg-background/80 p-4 ${
+              className={`w2h-view w2h-code-view ${
                 outputView === 'code' ? 'block' : 'hidden'
               }`}
               style={{
@@ -2331,163 +1885,16 @@ export function WordToHtmlConverter() {
                 fontFamily: 'var(--font-mono)',
               }}
             >
-              <HtmlCode html={getHtmlWithCSS(outputHtml)} dark={theme === 'dark'} />
+              <HtmlCode html={getHtmlWithCSS(outputHtml)} dark={resolvedTheme === 'dark'} />
             </div>
             {/* Blocks View - Detailed Preview */}
             <div
-              className={`h-full border border-border/50 rounded-lg overflow-y-auto bg-background/80 ${
+              className={`h-full overflow-auto ${
                 outputView === 'blocks' ? 'block' : 'hidden'
               }`}
               data-lenisignore
             >
-              {outputView === 'blocks' && (contentBlocks.length > 0 ? (
-                <div className="divide-y divide-border/30 output-preview" onCopy={handlePreviewCopy}>
-                  {(() => {
-                    const visibleBlocks = contentBlocks;
-                    return visibleBlocks.map((block, index) => {
-                    const typeLabel = {
-                      'heading': 'Heading',
-                      'content': 'Content',
-                      'image': 'Image',
-                      'disclaimer': 'Disclaimer',
-                      'sources': 'Sources',
-                      'readmore': 'Read More'
-                    }[block.type] || block.type;
-
-                    return (
-                      <div
-                        key={block.id}
-                        className="group hover:bg-muted/20 transition-colors"
-                      >
-                        <div className="flex gap-4 p-4 items-start">
-                          {/* Block Number - Left Side */}
-                          <div className="flex flex-col items-center pt-1 flex-shrink-0">
-                            <div className="w-8 h-8 rounded-full border border-border/50 flex items-center justify-center text-xs font-semibold text-muted-foreground">
-                              {index + 1}
-                            </div>
-                            {index < visibleBlocks.length - 1 && (
-                              <div className="w-0.5 h-8 bg-border/20 my-2" />
-                            )}
-                          </div>
-
-                          {/* Preview Content */}
-                          <div className="flex-1 min-w-0">
-                            {/* Type Badge */}
-                            <span className="inline-block text-xs font-medium text-muted-foreground border border-border/50 px-2 py-1 rounded mb-3">
-                              {typeLabel}
-                            </span>
-
-                            {/* Actual HTML Preview - styled like output-preview */}
-                            <div
-                              className="text-sm leading-relaxed max-w-none"
-                              style={{
-                                color: 'hsl(var(--foreground) / 0.9)',
-                              }}
-                            >
-                              {block.type === 'heading' && (
-                                <div
-                                  dangerouslySetInnerHTML={{ __html: blockPreviews[index] }}
-                                  style={{
-                                    fontSize: '1.5em',
-                                    fontWeight: 'bold',
-                                    margin: '1em 0 0.5em 0',
-                                    color: 'hsl(var(--foreground))',
-                                  }}
-                                />
-                              )}
-                              {block.type === 'content' && (
-                                <div
-                                  dangerouslySetInnerHTML={{ __html: blockPreviews[index] }}
-                                  style={{
-                                    fontSize: '0.9375rem',
-                                    lineHeight: '1.6',
-                                    margin: '0.5em 0',
-                                  }}
-                                />
-                              )}
-                              {block.type === 'image' && (
-                                <div
-                                  dangerouslySetInnerHTML={{ __html: blockPreviews[index] }}
-                                  style={{
-                                    fontSize: '0.9375rem',
-                                    lineHeight: '1.6',
-                                  }}
-                                />
-                              )}
-                              {block.type === 'disclaimer' && (
-                                <div
-                                  dangerouslySetInnerHTML={{ __html: blockPreviews[index] }}
-                                  style={{
-                                    fontSize: '0.875rem',
-                                    lineHeight: '1.6',
-                                    margin: '0.5em 0',
-                                    fontStyle: 'italic',
-                                    color: 'hsl(var(--muted-foreground))',
-                                  }}
-                                />
-                              )}
-                              {block.type === 'sources' && (
-                                <div
-                                  dangerouslySetInnerHTML={{ __html: blockPreviews[index] }}
-                                  style={{
-                                    fontSize: '0.9375rem',
-                                    lineHeight: '1.6',
-                                  }}
-                                />
-                              )}
-                              {block.type === 'readmore' && (
-                                <div
-                                  dangerouslySetInnerHTML={{ __html: blockPreviews[index] }}
-                                  style={{
-                                    fontSize: '0.9375rem',
-                                    lineHeight: '1.6',
-                                    margin: '0.5em 0',
-                                  }}
-                                />
-                              )}
-                            </div>
-                          </div>
-
-                          {/* Copy Buttons - Right Side */}
-                          <div className="flex gap-1 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity flex-shrink-0 ml-2">
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => copyBlock(block, index, true)}
-                              className="h-8 px-2 text-xs"
-                              title="Copy as formatted HTML"
-                            >
-                              {copiedBlockId === `${block.id}-formatted` ? (
-                                <Check className="h-3.5 w-3.5 text-green-500" />
-                              ) : (
-                                "Formatted"
-                              )}
-                            </Button>
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => copyBlock(block, index, false)}
-                              className="h-8 px-2 text-xs"
-                              title="Copy as HTML code with CSS"
-                            >
-                              {copiedBlockId === `${block.id}-html` ? (
-                                <Check className="h-3.5 w-3.5 text-green-500" />
-                              ) : (
-                                "HTML"
-                              )}
-                            </Button>
-                          </div>
-                        </div>
-                      </div>
-                    );
-                    });
-                  })()}
-                </div>
-              ) : (
-                <div className="h-full flex items-center justify-center">
-                  <p className="text-muted-foreground">No content blocks to display</p>
-                </div>
-              ))}
+              {outputView === 'blocks' && renderBlocks()}
             </div>
             <style>{`
               .output-preview p {
@@ -2520,126 +1927,130 @@ export function WordToHtmlConverter() {
               }
             `}</style>
           </div>
-        </div>
+          <div className="w2h-editor-footer w2h-output-footer">
+            {validationResults && <WordToHtmlAction
+              ref={validationButtonRef}
+              title="Validation"
+              aria-label={`Validation: ${validationResults.summary.passed} passed, ${validationResults.summary.failed} failed`}
+              aria-haspopup="dialog"
+              className={`w2h-validation-trigger${validationResults.summary.failed ? ' has-issues' : ''}`}
+              onClick={() => setShowValidation(true)}
+            ><CheckCircle2 /><span>{validationResults.summary.failed ? `${validationResults.summary.failed} ${validationResults.summary.failed === 1 ? 'issue' : 'issues'}` : `${validationResults.summary.passed} checks passed`}</span></WordToHtmlAction>}
+          </div>
+        </section>
 
       </div>
+      <div className="w2h-page-footer">
+        <WordToHtmlAction ref={helpButtonRef} title="Help" aria-haspopup="dialog" onClick={() => setShowHelp(true)}><HelpCircle /></WordToHtmlAction>
+      </div>
+      </div>
+
+      <Dialog open={showCSSInput} onOpenChange={setShowCSSInput}>
+        <DialogContent className="w2h-surface w2h-dialog" onCloseAutoFocus={event => { event.preventDefault(); cssTriggerRef.current?.focus(); }}>
+          <DialogHeader className="w2h-dialog-header">
+            <DialogTitle>Custom CSS</DialogTitle>
+            <DialogDescription className="sr-only">CSS is included in copied HTML. Changes apply immediately.</DialogDescription>
+          </DialogHeader>
+          <div className="w2h-dialog-body">
+            <label className="sr-only" htmlFor="w2h-custom-css">Custom CSS</label>
+            <textarea
+              id="w2h-custom-css"
+              ref={cssTextareaRef}
+              data-lenisignore
+              value={customCSS}
+              onChange={event => setCustomCSS(event.target.value)}
+              placeholder="Paste your custom CSS here... (e.g., body { font-size: 16px; } h1 { color: blue; })"
+              className="w2h-field w2h-css-editor font-mono"
+              style={{ height: `${cssInputHeight}px` }}
+              spellCheck={false}
+            />
+            <div ref={setCssResizeHandle} className="w2h-css-resize" title="Drag to resize" aria-hidden="true" />
+            <label className="w2h-checkbox-label" htmlFor="wrap-style-tags">
+              <Checkbox id="wrap-style-tags" checked={wrapWithStyleTags} onCheckedChange={checked => setWrapWithStyleTags(checked === true)} />
+              Wrap with &lt;style&gt;&lt;/style&gt;
+            </label>
+          </div>
+          <div className="w2h-dialog-footer">
+            <span className="w2h-note">Applied to copied HTML</span>
+            <WordToHtmlAction title="Clear CSS" disabled={!customCSS.trim()} onClick={() => setCustomCSS('')}><X /></WordToHtmlAction>
+            <WordToHtmlAction title="Done" onClick={() => setShowCSSInput(false)}><Check /></WordToHtmlAction>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={showLibrary} onOpenChange={setShowLibrary}>
+        <DialogContent className="w2h-surface w2h-dialog" onCloseAutoFocus={event => { event.preventDefault(); libraryTriggerRef.current?.focus(); }}>
+          <DialogHeader className="w2h-dialog-header">
+            <DialogTitle>Image library</DialogTitle>
+            <DialogDescription className="sr-only">Manage Shopify images saved in this browser.</DialogDescription>
+          </DialogHeader>
+          <div className="w2h-dialog-body" data-lenisignore>
+            <ImageLibraryPanel library={imageLibrary} onChange={setImageLibrary} shopifyHtml={shopifyHtml} onShopifyHtmlChange={setShopifyHtml} />
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={showValidation} onOpenChange={setShowValidation}>
+        <DialogContent className="w2h-surface w2h-dialog" onCloseAutoFocus={event => { event.preventDefault(); validationButtonRef.current?.focus(); }}>
+          <DialogHeader className="w2h-dialog-header">
+            <DialogTitle>Validation</DialogTitle>
+            <DialogDescription>{outputFormat.toUpperCase()} Mode Validation</DialogDescription>
+          </DialogHeader>
+          {validationResults && <div className="w2h-dialog-body" data-lenisignore>
+            <div className="w2h-validation-summary">
+              <span>Total: {validationResults.summary.total}</span>
+              <span className="text-green-700">Passed: {validationResults.summary.passed}</span>
+              <span className={validationResults.summary.failed ? 'text-red-600' : ''}>Failed: {validationResults.summary.failed}</span>
+              <span>Success Rate: {validationResults.summary.total > 0 ? ((validationResults.summary.passed / validationResults.summary.total) * 100).toFixed(1) : 0}%</span>
+            </div>
+            {validationResults.results.map((result, index) => <div key={index} className="w2h-validation-item">
+              <div className="w2h-validation-name">
+                {result.passed ? <CheckCircle2 className="text-green-700" aria-label="Passed" /> : <AlertTriangle className="text-yellow-600" aria-label="Failed" />}
+                <span>{result.feature}</span>
+              </div>
+              <p>{result.message}</p>
+              {result.details && result.details.length > 0 && <pre>{result.details.join(', ')}</pre>}
+            </div>)}
+          </div>}
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={showHelp} onOpenChange={setShowHelp}>
+        <DialogContent className="w2h-surface w2h-dialog" onCloseAutoFocus={event => { event.preventDefault(); helpButtonRef.current?.focus(); }}>
+          <DialogHeader className="w2h-dialog-header">
+            <DialogTitle>Word to HTML</DialogTitle>
+            <DialogDescription>Paste from Word. Copy clean HTML.</DialogDescription>
+          </DialogHeader>
+          <div className="w2h-dialog-body space-y-4 text-sm">
+            <p>Choose Regular, Blogs or Shoppables in the Document toolbar. Conversion is automatic as you edit.</p>
+            <p>Use Code, Preview or Blocks to inspect the result. Copy options provide HTML code or formatted content.</p>
+            <p>Settings contains formatting options, custom spacers and the Blogs image library. Custom CSS is included when copying HTML.</p>
+            <p>Open the validation status for details. Check Links sends the output’s web links to the link checker only when you request it.</p>
+          </div>
+        </DialogContent>
+      </Dialog>
 
       {/* Maximized Output Modal */}
       <Dialog open={showMaximizedOutput} onOpenChange={setShowMaximizedOutput}>
         <DialogContent
-          className="max-w-[95vw] max-h-[95vh] w-full h-[95vh] flex flex-col p-0"
+          className="w2h-surface w2h-output-modal"
           onCloseAutoFocus={(event) => {
             event.preventDefault();
             maximizeButtonRef.current?.focus();
           }}
         >
-          <DialogHeader className="px-6 pt-6 pb-4 pr-14 border-b border-border flex-shrink-0">
+          <DialogHeader className="w2h-dialog-header">
             <DialogDescription className="sr-only">Inspect and copy the converted HTML, preview, or content blocks.</DialogDescription>
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <DialogTitle className="flex items-center gap-2">
-                <Code className="h-5 w-5 text-primary" />
+              <DialogTitle>
                 Output - {maximizedOutputView === 'preview' ? 'Preview' : maximizedOutputView === 'blocks' ? 'Blocks' : 'Code'}
               </DialogTitle>
-              <div className="flex flex-wrap items-center gap-2">
-                {/* View Toggle in Modal */}
-                <div className="flex items-center bg-muted/50 rounded-md p-0.5">
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => setMaximizedOutputView('code')}
-                    className={`h-7 w-7 p-0 rounded ${
-                      maximizedOutputView === 'code' ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:bg-muted/30'
-                    }`}
-                    title="Code"
-                  >
-                    <Code className="h-3.5 w-3.5" />
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => setMaximizedOutputView('preview')}
-                    className={`h-7 w-7 p-0 rounded ${
-                      maximizedOutputView === 'preview' ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:bg-muted/30'
-                    }`}
-                    title="Preview"
-                  >
-                    <Eye className="h-3.5 w-3.5" />
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => setMaximizedOutputView('blocks')}
-                    disabled={contentBlocks.length === 0}
-                    className={`h-7 w-7 p-0 rounded ${
-                      maximizedOutputView === 'blocks' ? 'bg-primary text-primary-foreground' : contentBlocks.length === 0 ? 'text-muted-foreground/50 cursor-not-allowed' : 'text-muted-foreground hover:bg-muted/30'
-                    }`}
-                    title="Blocks"
-                  >
-                    <ShoppingBag className="h-3.5 w-3.5" />
-                  </Button>
-                </div>
-                {/* Heading Visualizer Toggle */}
-                {(maximizedOutputView === 'preview' || maximizedOutputView === 'blocks') && (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => setShowHeadingVisualizer(!showHeadingVisualizer)}
-                    className={`h-7 w-7 p-0 ml-1 ${
-                      showHeadingVisualizer ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:bg-muted/30'
-                    }`}
-                    title={showHeadingVisualizer ? 'Hide Heading Labels' : 'Show Heading Labels'}
-                  >
-                    <Hash className="h-3.5 w-3.5" />
-                  </Button>
-                )}
-                {/* Validation Warnings Toggle */}
-                {maximizedOutputView === 'preview' && validationResults && validationResults.summary.failed > 0 && (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => setShowValidationWarnings(!showValidationWarnings)}
-                    className={`h-7 w-7 p-0 ml-1 ${
-                      showValidationWarnings ? 'bg-yellow-500 text-white' : 'text-muted-foreground hover:bg-muted/30'
-                    }`}
-                    title={showValidationWarnings ? 'Hide Validation Warnings' : 'Show Validation Warnings'}
-                  >
-                    <AlertTriangle className="h-3.5 w-3.5" />
-                  </Button>
-                )}
-                {/* Copy Button in Modal */}
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => copyOutput(maximizedOutputView === 'preview')}
-                  disabled={!outputHtml}
-                  className="h-8 w-8 p-0"
-                  title={maximizedOutputView === 'preview' ? "Copy Formatted HTML" : customCSS.trim() ? "Copy HTML with CSS" : "Copy HTML"}
-                >
-                  {copied ? (
-                    <Check className="h-4 w-4 text-green-500" />
-                  ) : (
-                    <Copy className="h-4 w-4" />
-                  )}
-                </Button>
-                {/* Check Links Button */}
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={checkLinks}
-                  disabled={!previewHtml || checkingLinks}
-                  className="h-8 w-8 p-0"
-                  title="Check Links"
-                  aria-label={linkCheckLabel}
-                  aria-busy={checkingLinks}
-                >
-                  {linkCheckIcon}
-                </Button>
-              </div>
             </div>
           </DialogHeader>
+          <div className="w2h-toolbar w2h-output-toolbar">{renderOutputControls(maximizedOutputView, setMaximizedOutputView, true)}</div>
           <div
             data-lenisignore
-            className="flex-1 overflow-y-auto overflow-x-auto"
+            className="w2h-modal-output"
             onWheel={(e) => {
               e.stopPropagation();
               e.nativeEvent.stopImmediatePropagation();
@@ -2648,7 +2059,7 @@ export function WordToHtmlConverter() {
             {maximizedOutputView === 'preview' ? (
               /* Preview in Modal */
               <div
-                className="pl-8 pr-6 pt-6 pb-6 bg-background/80 output-preview"
+                className="w2h-modal-preview output-preview"
                 onCopy={handlePreviewCopy}
                 style={{
                   fontSize: '1rem',
@@ -2661,73 +2072,11 @@ export function WordToHtmlConverter() {
               />
             ) : maximizedOutputView === 'blocks' ? (
               /* Blocks in Modal */
-              <div className="bg-background/80 output-preview" onCopy={handlePreviewCopy}>
-                {contentBlocks.length > 0 ? (
-                  <div className="divide-y divide-border/30">
-                    {contentBlocks.map((block, index) => {
-                      const typeLabel = {
-                        'heading': 'Heading',
-                        'content': 'Content',
-                        'image': 'Image',
-                        'disclaimer': 'Disclaimer',
-                        'sources': 'Sources',
-                        'readmore': 'Read More'
-                      }[block.type] || block.type;
-
-                      return (
-                        <div key={block.id} className="group hover:bg-muted/20 transition-colors">
-                          <div className="flex gap-4 p-4 items-start">
-                            <div className="flex flex-col items-center pt-1 flex-shrink-0">
-                              <div className="w-8 h-8 rounded-full border border-border/50 flex items-center justify-center text-xs font-semibold text-muted-foreground">
-                                {index + 1}
-                              </div>
-                              {index < contentBlocks.length - 1 && (
-                                <div className="w-0.5 h-8 bg-border/20 my-2" />
-                              )}
-                            </div>
-                            <div className="flex-1 min-w-0">
-                              <span className="inline-block text-xs font-medium text-muted-foreground border border-border/50 px-2 py-1 rounded mb-3">
-                                {typeLabel}
-                              </span>
-                              <div className="text-sm leading-relaxed max-w-none" style={{ color: 'hsl(var(--foreground) / 0.9)' }}>
-                                <div dangerouslySetInnerHTML={{ __html: blockPreviews[index] }} />
-                              </div>
-                            </div>
-                            <div className="flex gap-1 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity flex-shrink-0 ml-2">
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                onClick={() => copyBlock(block, index, true)}
-                                className="h-8 px-2 text-xs"
-                                title="Copy as formatted HTML"
-                              >
-                                {copiedBlockId === `${block.id}-formatted` ? <Check className="h-3.5 w-3.5 text-green-500" /> : "Copy"}
-                              </Button>
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                onClick={() => copyBlock(block, index, false)}
-                                className="h-8 px-2 text-xs"
-                                title="Copy as HTML code with CSS"
-                              >
-                                {copiedBlockId === `${block.id}-html` ? <Check className="h-3.5 w-3.5 text-green-500" /> : "HTML"}
-                              </Button>
-                            </div>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                ) : (
-                  <div className="h-full flex items-center justify-center p-8">
-                    <p className="text-muted-foreground">No content blocks to display</p>
-                  </div>
-                )}
-              </div>
+              renderBlocks()
             ) : (
               /* Code in Modal */
-              <div ref={modalCodeAreaRef} className="w-full p-4">
-                <HtmlCode html={getHtmlWithCSS(outputHtml)} dark={theme === 'dark'} maximized />
+              <div ref={modalCodeAreaRef} className="w-full p-4" role="region" aria-label="HTML code" tabIndex={0}>
+                <HtmlCode html={getHtmlWithCSS(outputHtml)} dark={resolvedTheme === 'dark'} maximized />
               </div>
             )}
           </div>
@@ -2736,7 +2085,7 @@ export function WordToHtmlConverter() {
       
       {/* Shoppables table to list prompt */}
       <AlertDialog open={showTablePrompt} onOpenChange={setShowTablePrompt}>
-        <AlertDialogContent>
+        <AlertDialogContent className="w2h-surface">
           <AlertDialogHeader>
             <AlertDialogTitle>Convert tables to lists?</AlertDialogTitle>
             <AlertDialogDescription>
@@ -2757,7 +2106,7 @@ export function WordToHtmlConverter() {
       {/* Link Check Results Dialog */}
       <Dialog open={showLinkResults} onOpenChange={setShowLinkResults}>
         <DialogContent
-          className="max-w-2xl max-h-[80vh] overflow-y-auto"
+          className="w2h-surface w2h-dialog"
           onCloseAutoFocus={(event) => {
             event.preventDefault();
             const trigger = linkCheckTriggerRef.current;
@@ -2765,7 +2114,7 @@ export function WordToHtmlConverter() {
             else checkLinksButtonRef.current?.focus();
           }}
         >
-          <DialogHeader>
+          <DialogHeader className="w2h-dialog-header">
             <DialogTitle className="flex items-center gap-2">
               {linkCheckResult?.good === linkCheckResult?.total ? (
                 <CheckCircle2 className="h-5 w-5 text-green-500" />
@@ -2778,9 +2127,9 @@ export function WordToHtmlConverter() {
           </DialogHeader>
           
           {linkCheckResult && (
-            <div className="space-y-4 mt-4">
+            <div className="w2h-dialog-body w2h-link-results space-y-4" data-lenisignore>
               {/* Summary */}
-              <div className="flex gap-4 text-sm">
+              <div className="w2h-link-summary">
                 {linkCheckResult.good > 0 && (
                   <span className="text-green-600 font-medium">✅ {linkCheckResult.good} valid</span>
                 )}
@@ -2865,15 +2214,12 @@ export function WordToHtmlConverter() {
                 <div>
                   <div className="flex items-center justify-between mb-2">
                     <h4 className="font-medium text-gray-600">🚫 Blocked (CORS/Bot Protection)</h4>
-                    <Button
-                      variant="ghost"
-                      size="sm"
+                    <WordToHtmlAction
                       onClick={openAllBlockedLinks}
                       title="Open all blocked links"
-                      className="h-6 px-2"
                     >
                       <ExternalLink className="h-3 w-3" />
-                    </Button>
+                    </WordToHtmlAction>
                   </div>
                   <p className="text-xs text-gray-500 mb-2">These links couldn't be checked because the website blocks automated requests.</p>
                   <ul className="space-y-1">
@@ -2898,5 +2244,6 @@ export function WordToHtmlConverter() {
         </DialogContent>
       </Dialog>
     </div>
+    </TooltipProvider>
   );
 }

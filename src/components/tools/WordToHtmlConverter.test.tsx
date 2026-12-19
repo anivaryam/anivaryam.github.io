@@ -1,10 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { StrictMode } from 'react';
+import { MemoryRouter } from 'react-router-dom';
 import { WordToHtmlConverter } from './WordToHtmlConverter';
+import WordToHtml from '@/pages/tools/WordToHtml';
 import { toast } from '@/hooks/use-toast';
 import { getUnformattedHtml } from '@/lib/word-to-html/converter';
 import * as converter from '@/lib/word-to-html/converter';
+import { resolveFeatures } from '@/lib/word-to-html/mode-processor';
 import { stripSpacerMarkers } from '@/lib/word-to-html/spacer';
 import Lenis, { type LenisOptions } from 'lenis';
 import { IMAGE_LIBRARY_ENABLED_KEY, useDraftImageFingerprints, useImageLibrary, useImageLibraryFingerprintBackfill } from '@/hooks/use-image-library';
@@ -73,6 +76,34 @@ function enterHtml(html: string) {
   fireEvent.input(input);
 }
 
+function openSettings() {
+  if (!screen.queryByRole('region', { name: 'Settings' })) {
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+  }
+  for (const name of ['Spacing & layout', 'Links & references']) {
+    const group = screen.getByRole('button', { name });
+    if (group.getAttribute('aria-expanded') !== 'true') fireEvent.click(group);
+  }
+}
+
+function closeDialog(name: string) {
+  fireEvent.click(within(screen.getByRole('dialog', { name })).getByRole('button', { name: 'Close' }));
+}
+
+function closeSettings() {
+  if (screen.queryByRole('dialog', { name: 'Image library' })) closeDialog('Image library');
+  fireEvent.click(within(screen.getByRole('region', { name: 'Settings' })).getByRole('button', { name: 'Back to document' }));
+}
+
+function openLibrary() {
+  openSettings();
+  fireEvent.click(screen.getByRole('button', { name: 'Manage image library' }));
+}
+
+function validationFailures() {
+  return Number(screen.getByTitle('Validation').getAttribute('aria-label')!.match(/(\d+) failed$/)![1]);
+}
+
 /** Copy every block as HTML, in order, and return the clipboard payloads. */
 function copyAllBlocks(writeText: ReturnType<typeof vi.fn>): string[] {
   fireEvent.click(screen.getByTitle('Copy blocks'));
@@ -112,6 +143,258 @@ function copySelection(preview: Element, select: (range: Range) => void, reverse
 }
 
 describe('WordToHtmlConverter', () => {
+  describe('minimal workspace', () => {
+    it('keeps site navigation and theming outside the tool in the shared layout', () => {
+      render(<MemoryRouter initialEntries={['/tools/word-to-html']}><WordToHtml /></MemoryRouter>);
+      const header = screen.getByRole('banner');
+      expect(within(header).getByRole('link', { name: 'Anivaryam' })).toBeTruthy();
+      expect(within(header).getByRole('link', { name: 'Tools' }).getAttribute('href')).toBe('/tools');
+      expect(within(header).getAllByRole('button', { name: 'Toggle theme' })).toHaveLength(2);
+      const workspace = document.querySelector('.w2h-workspace')!;
+      expect(within(workspace as HTMLElement).queryByRole('button', { name: /theme/i })).toBeNull();
+      expect(screen.getAllByRole('main')).toHaveLength(1);
+      expect(screen.getByRole('contentinfo')).toBeTruthy();
+      expect(header.compareDocumentPosition(workspace) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    });
+
+    it('groups named mode icons and settings in the Document toolbar and keeps secondary panels closed', () => {
+      render(<WordToHtmlConverter />);
+      const documentToolbar = screen.getByLabelText('Document toolbar');
+      expect(within(documentToolbar).getAllByRole('radio').map(radio => radio.getAttribute('aria-label')))
+        .toEqual(['Regular', 'Blogs', 'Shoppables']);
+      expect((within(documentToolbar).getByRole('radio', { name: 'Regular' }) as HTMLInputElement).checked).toBe(true);
+      const modes = within(documentToolbar).getByRole('group', { name: 'Output format' });
+      const settings = within(documentToolbar).getByRole('button', { name: 'Settings' });
+      const clear = within(documentToolbar).getByRole('button', { name: 'Clear document' });
+      expect(settings.parentElement).toBe(modes.parentElement);
+      expect(settings.closest('fieldset')).toBeNull();
+      expect(settings.previousElementSibling?.getAttribute('data-orientation')).toBe('vertical');
+      expect(modes.compareDocumentPosition(settings) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(settings.parentElement?.nextElementSibling).toBe(clear);
+      expect(settings.getAttribute('aria-haspopup')).toBeNull();
+      expect(settings.getAttribute('aria-expanded')).toBe('false');
+      expect(document.getElementById(settings.getAttribute('aria-controls')!)?.hidden).toBe(true);
+      expect(document.querySelector('.w2h-app-header')?.contains(settings)).toBe(false);
+      expect(screen.getAllByRole('button', { name: 'Settings' })).toHaveLength(1);
+      expect(screen.getByRole('button', { name: 'Code' }).getAttribute('aria-pressed')).toBe('true');
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(screen.queryByRole('checkbox')).toBeNull();
+      expect(screen.queryByRole('textbox', { name: 'Shopify HTML' })).toBeNull();
+      expect(screen.queryByRole('textbox', { name: 'Custom CSS' })).toBeNull();
+      for (const button of screen.getAllByRole('button')) expect(button.getAttribute('aria-label')).toBeTruthy();
+    });
+
+    it.each([
+      ['Regular', false],
+      ['Blogs', true],
+      ['Shoppables', true],
+    ] as const)('defaults heading labels for %s while retaining the manual toggle across output views', (mode, enabled) => {
+      render(<WordToHtmlConverter />);
+      enterHtml('<h2>A labelled heading</h2><p>Document body.</p>');
+      fireEvent.click(screen.getByRole('radio', { name: mode }));
+      fireEvent.click(screen.getByTitle('Preview'));
+      const output = screen.getByRole('region', { name: 'Output' });
+      const defaultLabel = enabled ? 'Hide Heading Labels' : 'Show Heading Labels';
+      const overriddenLabel = enabled ? 'Show Heading Labels' : 'Hide Heading Labels';
+      const toggle = within(output).getByRole('button', { name: defaultLabel });
+      expect(toggle.getAttribute('aria-pressed')).toBe(String(enabled));
+      const html = document.querySelector('pre code')!.textContent;
+      fireEvent.click(toggle);
+      expect(within(output).getByRole('button', { name: overriddenLabel }).getAttribute('aria-pressed')).toBe(String(!enabled));
+      expect(document.querySelector('pre code')!.textContent).toBe(html);
+      openSettings();
+      closeSettings();
+      fireEvent.click(screen.getByTitle('Copy blocks'));
+      expect(within(output).getByRole('button', { name: overriddenLabel }).getAttribute('aria-pressed')).toBe(String(!enabled));
+      fireEvent.click(screen.getByTitle('Maximize Output'));
+      expect(within(screen.getByRole('dialog', { name: 'Output - Blocks' })).getByRole('button', { name: overriddenLabel }).getAttribute('aria-pressed')).toBe(String(!enabled));
+      closeDialog('Output - Blocks');
+      fireEvent.click(screen.getByRole('radio', { name: mode === 'Regular' ? 'Blogs' : 'Regular' }));
+      fireEvent.click(screen.getByRole('radio', { name: mode }));
+      expect(within(output).getByRole('button', { name: defaultLabel }).getAttribute('aria-pressed')).toBe(String(enabled));
+    });
+
+    it('replaces the document with non-modal settings while keeping live output usable and the draft mounted', () => {
+      render(<WordToHtmlConverter />);
+      fireEvent.click(screen.getByRole('radio', { name: 'Blogs' }));
+      enterHtml('<h2>Keep this heading</h2><p>Keep this draft.</p>');
+      const input = screen.getByRole('textbox', { name: 'Word document content' });
+      const original = input.innerHTML;
+      input.scrollTop = 125;
+      const preview = document.querySelector('.output-preview');
+      const trigger = screen.getByRole('button', { name: 'Settings' });
+      fireEvent.click(trigger);
+      const panel = screen.getByRole('region', { name: 'Settings' });
+      const output = screen.getByRole('region', { name: 'Output' });
+      expect(panel.closest('.w2h-document')).toBeTruthy();
+      expect(panel.id).toBe(trigger.getAttribute('aria-controls'));
+      expect(trigger.getAttribute('aria-expanded')).toBe('true');
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(screen.queryByRole('textbox', { name: 'Word document content' })).toBeNull();
+      expect(document.querySelector('.input-editable')).toBe(input);
+      expect(input.hidden).toBe(true);
+      expect(document.activeElement).toBe(within(panel).getByRole('button', { name: 'Back to document' }));
+      expect(output.closest('[aria-hidden="true"],[inert]')).toBeNull();
+      fireEvent.click(within(output).getByRole('button', { name: 'Preview' }));
+      expect(document.querySelector('.output-preview h2 strong')).toBeTruthy();
+      fireEvent.click(within(panel).getByRole('checkbox', { name: 'Heading Strong Tags' }));
+      expect(document.querySelector('.output-preview h2 strong')).toBeNull();
+      expect(screen.getByRole('region', { name: 'Settings' })).toBe(panel);
+      expect(document.querySelector('.output-preview')).toBe(preview);
+      fireEvent.click(within(panel).getByRole('button', { name: 'Back to document' }));
+      expect(screen.queryByRole('region', { name: 'Settings' })).toBeNull();
+      expect(screen.getByRole('textbox', { name: 'Word document content' })).toBe(input);
+      expect(input.innerHTML).toBe(original);
+      expect(input.scrollTop).toBe(125);
+      expect(document.activeElement).toBe(trigger);
+      fireEvent.click(trigger);
+      fireEvent.click(trigger);
+      expect(trigger.getAttribute('aria-expanded')).toBe('false');
+      expect(input.hidden).toBe(false);
+    });
+
+    it('keeps Custom CSS in the Output toolbar without a duplicate settings footer', async () => {
+      render(<WordToHtmlConverter />);
+      fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+      const panel = screen.getByRole('region', { name: 'Settings' });
+      expect(within(panel).queryByRole('button', { name: 'Custom CSS' })).toBeNull();
+      expect(panel.querySelector('.w2h-settings-footer')).toBeNull();
+      const cssTrigger = within(screen.getByLabelText('Output toolbar')).getByRole('button', { name: 'Custom CSS' });
+      expect(screen.getAllByRole('button', { name: 'Custom CSS' })).toHaveLength(1);
+      fireEvent.click(cssTrigger);
+      const cssDialog = screen.getByRole('dialog', { name: 'Custom CSS' });
+      fireEvent.keyDown(cssDialog, { key: 'Escape' });
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Custom CSS' })).toBeNull());
+      expect(screen.getByRole('region', { name: 'Settings' })).toBe(panel);
+      await waitFor(() => expect(document.activeElement).toBe(cssTrigger));
+      fireEvent.keyDown(cssTrigger, { key: 'Escape' });
+      expect(screen.getByRole('region', { name: 'Settings' })).toBe(panel);
+      fireEvent.keyDown(within(panel).getByRole('button', { name: 'Back to document' }), { key: 'Escape' });
+      expect(screen.queryByRole('region', { name: 'Settings' })).toBeNull();
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Settings' }));
+    });
+
+    it('exposes every applicable feature with conversion-engine defaults and resets without losing the spacer', () => {
+      render(<WordToHtmlConverter />);
+      const exposed = new Set<string>();
+      for (const [mode, name] of [['regular', 'Regular'], ['blogs', 'Blogs'], ['shoppables', 'Shoppables']] as const) {
+        fireEvent.click(screen.getByRole('radio', { name }));
+        openSettings();
+        const defaults = resolveFeatures(mode);
+        const fields = document.querySelectorAll<HTMLButtonElement>('[data-feature]');
+        fields.forEach(field => {
+          const flag = field.dataset.feature as keyof typeof defaults;
+          exposed.add(flag);
+          expect(field.getAttribute('aria-checked'), `${mode}.${flag}`).toBe(String(defaults[flag]));
+        });
+        const heading = screen.getByRole('checkbox', { name: 'Heading Strong Tags' });
+        fireEvent.click(heading);
+        fireEvent.click(screen.getByTitle('Reset mode defaults'));
+        expect(heading.getAttribute('aria-checked')).toBe(String(defaults.headingStrong));
+        if (mode === 'blogs') {
+          fireEvent.change(screen.getByRole('textbox', { name: 'Custom Spacer' }), { target: { value: '<br>' } });
+          fireEvent.click(screen.getByTitle('Reset mode defaults'));
+          expect((screen.getByRole('textbox', { name: 'Custom Spacer' }) as HTMLInputElement).value).toBe('<br>');
+        }
+        closeSettings();
+      }
+      const flags = Object.entries(resolveFeatures('blogs')).filter(([, value]) => typeof value === 'boolean').map(([key]) => key);
+      expect([...exposed].sort()).toEqual(flags.sort());
+    });
+
+    it('keeps the editors and conversion memo intact when opening secondary surfaces', () => {
+      const convert = vi.spyOn(converter, 'convertToHtml');
+      render(<WordToHtmlConverter />);
+      enterHtml('<h2>Keep me</h2><p>Draft body</p>');
+      const input = screen.getByRole('textbox', { name: 'Word document content' });
+      const preview = document.querySelector('.output-preview');
+      const code = document.querySelector('pre code');
+      const original = input.innerHTML;
+      const calls = convert.mock.calls.length;
+      openSettings();
+      closeSettings();
+      fireEvent.click(screen.getByTitle('Add Custom CSS'));
+      closeDialog('Custom CSS');
+      fireEvent.click(screen.getByTitle('Validation'));
+      closeDialog('Validation');
+      fireEvent.click(screen.getByTitle('Help'));
+      closeDialog('Word to HTML');
+      fireEvent.click(screen.getByTitle('Preview'));
+      fireEvent.click(screen.getByTitle('Code'));
+      expect(screen.getByRole('textbox', { name: 'Word document content' })).toBe(input);
+      expect(input.innerHTML).toBe(original);
+      expect(document.querySelector('.output-preview')).toBe(preview);
+      expect(document.querySelector('pre code')).toBe(code);
+      expect(convert).toHaveBeenCalledTimes(calls);
+      expect(Lenis).toHaveBeenCalledTimes(3);
+    });
+
+    it('retains CSS, wrapping and resize state across dialog closures and copies through the real handler', async () => {
+      const writeText = vi.fn().mockResolvedValue(undefined);
+      vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } });
+      render(<WordToHtmlConverter />);
+      enterHtml('<p>Body</p>');
+      fireEvent.click(screen.getByTitle('Add Custom CSS'));
+      const css = screen.getByRole('textbox', { name: 'Custom CSS' }) as HTMLTextAreaElement;
+      fireEvent.change(css, { target: { value: 'p { color: blue; }' } });
+      fireEvent.click(screen.getByRole('checkbox', { name: 'Wrap with <style></style>' }));
+      Object.defineProperty(css, 'offsetHeight', { configurable: true, value: 120 });
+      fireEvent.mouseDown(screen.getByTitle('Drag to resize'), { clientY: 100 });
+      fireEvent.mouseMove(document, { clientY: 200 });
+      fireEvent.mouseUp(document);
+      expect(css.style.height).toBe('220px');
+      closeDialog('Custom CSS');
+      fireEvent.click(screen.getByTitle('Add Custom CSS'));
+      const restored = screen.getByRole('textbox', { name: 'Custom CSS' }) as HTMLTextAreaElement;
+      expect(restored.value).toBe('p { color: blue; }');
+      expect(restored.style.height).toBe('220px');
+      expect(screen.getByRole('checkbox').getAttribute('aria-checked')).toBe('false');
+      closeDialog('Custom CSS');
+      fireEvent.click(screen.getByTitle('Copy HTML with CSS'));
+      await waitFor(() => expect(writeText).toHaveBeenCalledWith(expect.stringContaining('p { color: blue; }')));
+      expect(writeText.mock.calls[0][0]).not.toContain('<style>');
+      expect(screen.getByRole('textbox', { name: 'Word document content' }).innerHTML).toBe('<p>Body</p>');
+    });
+
+    it('retains unfinished Shopify HTML across library closures, settings closures and mode switches', () => {
+      localStorage.clear();
+      render(<WordToHtmlConverter />);
+      fireEvent.click(screen.getByRole('radio', { name: 'Blogs' }));
+      openLibrary();
+      fireEvent.change(screen.getByRole('textbox', { name: 'Shopify HTML' }), { target: { value: '<div>Unfinished import' } });
+      closeDialog('Image library');
+      expect(screen.getByRole('region', { name: 'Settings' })).toBeTruthy();
+      fireEvent.click(screen.getByTitle('Manage image library'));
+      expect((screen.getByRole('textbox', { name: 'Shopify HTML' }) as HTMLTextAreaElement).value).toBe('<div>Unfinished import');
+      closeSettings();
+      fireEvent.click(screen.getByRole('radio', { name: 'Regular' }));
+      fireEvent.click(screen.getByRole('radio', { name: 'Blogs' }));
+      openLibrary();
+      expect((screen.getByRole('textbox', { name: 'Shopify HTML' }) as HTMLTextAreaElement).value).toBe('<div>Unfinished import');
+    });
+
+    it('releases CSS resize listeners and document styles when the dialog closes mid-drag', () => {
+      render(<WordToHtmlConverter />);
+      fireEvent.click(screen.getByTitle('Add Custom CSS'));
+      fireEvent.mouseDown(screen.getByTitle('Drag to resize'), { clientY: 100 });
+      expect(document.body.style.userSelect).toBe('none');
+      expect(document.body.style.cursor).toBe('ns-resize');
+      closeDialog('Custom CSS');
+      expect(document.body.style.userSelect).toBe('');
+      expect(document.body.style.cursor).toBe('');
+      fireEvent.click(screen.getByTitle('Add Custom CSS'));
+      const css = screen.getByRole('textbox', { name: 'Custom CSS' }) as HTMLTextAreaElement;
+      Object.defineProperty(css, 'offsetHeight', { configurable: true, value: 120 });
+      fireEvent.mouseMove(document, { clientY: 300 });
+      expect(css.style.height).toBe('100px');
+      fireEvent.touchStart(screen.getByTitle('Drag to resize'), { touches: [{ clientX: 0, clientY: 100 }], changedTouches: [{ clientX: 0, clientY: 100 }] });
+      fireEvent.touchMove(document, { touches: [{ clientX: 0, clientY: 180 }], changedTouches: [{ clientX: 0, clientY: 180 }] });
+      fireEvent.touchEnd(document);
+      expect(css.style.height).toBe('200px');
+      expect(document.body.style.userSelect).toBe('');
+    });
+  });
+
   describe('normal-preview wheel limits', () => {
     function previewLenis(): Lenis {
       return vi.mocked(Lenis).mock.results.map(result => result.value as Lenis)
@@ -238,7 +521,7 @@ describe('WordToHtmlConverter', () => {
     const preview = document.querySelector('.output-preview')!;
     expect(preview.querySelector('a u, u a')).toBeNull();
     expect(preview.querySelector('p > u')?.textContent).toContain('Plain text');
-    fireEvent.click(screen.getByRole('button', { name: 'Shoppables Features:' }));
+    openSettings();
     const toggle = screen.getByRole('checkbox', { name: 'Wrap Links Strong & Underline' });
     fireEvent.click(toggle);
     expect(preview.querySelector('a > strong > u')?.textContent).toBe('Products');
@@ -274,8 +557,9 @@ describe('WordToHtmlConverter', () => {
     fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'No, keep tables' }));
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
     expect(preview.querySelector('th')?.textContent).toBe('Product');
-    fireEvent.click(screen.getByRole('button', { name: 'Shoppables Features:' }));
+    openSettings();
     expect(screen.getByRole('checkbox', { name: 'Convert Tables to Lists' }).getAttribute('aria-checked')).toBe('false');
+    closeSettings();
 
     // Editing the document, or pasting content without a table, does not ask again.
     enterHtml(input.innerHTML.replace('Second candy', 'Second candy bag'));
@@ -385,8 +669,9 @@ describe('WordToHtmlConverter', () => {
     render(<WordToHtmlConverter />);
     enterHtml('<p><a href="https://shop.example.com/products/a">Product</a></p>');
     fireEvent.click(screen.getByRole('radio', { name: 'Blogs' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Blogs Features:' }));
+    openSettings();
     fireEvent.click(screen.getByRole('checkbox', { name: 'Relative Paths' }));
+    closeSettings();
     expect(document.querySelector('.output-preview a')?.getAttribute('href')).toBe('/products/a');
     fireEvent.click(screen.getByTitle('Check Links'));
     expect(fetchMock).not.toHaveBeenCalled();
@@ -456,7 +741,7 @@ describe('WordToHtmlConverter', () => {
     const preview = document.querySelector('.output-preview')!;
     expect(preview.textContent).not.toContain('Draft article title');
     expect(preview.textContent).toContain('The introduction remains.');
-    fireEvent.click(screen.getByRole('button', { name: 'Blogs Features:' }));
+    openSettings();
     fireEvent.click(screen.getByRole('checkbox', { name: 'Remove article title after Key Takeaways' }));
     expect(preview.querySelector('h1')?.textContent).toBe('Draft article title');
     fireEvent.click(screen.getByRole('checkbox', { name: 'Remove article title after Key Takeaways' }));
@@ -567,7 +852,7 @@ describe('WordToHtmlConverter', () => {
       enterHtml(`<p>Body.</p><p>${label} Shop Grass Seed</p><p>Link to: <a href="https://lawnsynergy.com/collections/grass-seed">grass seed</a></p><h2>Next</h2>`);
       fireEvent.click(screen.getByRole('radio', { name: 'Blogs' }));
       expect(document.querySelector('.output-preview [data-warning]')).toBeNull();
-      expect(screen.queryByText(/^Failed:/)).toBeNull();
+      expect(validationFailures()).toBe(0);
       const payloads = copyAllBlocks(writeText);
       await waitFor(() => expect(writeText).toHaveBeenCalled());
       const imageBlock = payloads.find(html => html.includes('Shop Grass Seed'));
@@ -583,7 +868,7 @@ describe('WordToHtmlConverter', () => {
     render(<WordToHtmlConverter />);
     enterHtml('Just a typed line');
     expect(document.querySelector('.output-preview p')?.textContent).toBe('Just a typed line');
-    expect(screen.queryByText(/^Failed:/)).toBeNull();
+    expect(validationFailures()).toBe(0);
   });
 
   it('preserves multiline plain-text paste as paragraphs without interpreting HTML', () => {
@@ -610,6 +895,7 @@ describe('WordToHtmlConverter', () => {
     render(<WordToHtmlConverter />);
     enterHtml('<p>Code &amp; text</p>');
     const code = document.querySelector('pre code')!;
+    expect(screen.getByRole('region', { name: 'HTML code' }).tabIndex).toBe(0);
     const text = code.textContent;
     const token = code.querySelector('.token.tag')!;
     expect(token).toBeTruthy();
@@ -629,7 +915,7 @@ describe('WordToHtmlConverter', () => {
     expect(preview.querySelector('h2')?.nextElementSibling).toBe(preview.querySelector('h3'));
     fireEvent.click(screen.getByRole('radio', { name: 'Shoppables' }));
     expect(Array.from(preview.querySelectorAll('p')).every(p => !!p.textContent?.trim())).toBe(true);
-    expect(screen.queryByText(/^Failed:/)).toBeNull();
+    expect(validationFailures()).toBe(0);
   });
 
   it.each([
@@ -645,14 +931,15 @@ describe('WordToHtmlConverter', () => {
       enterHtml(prefix + bold + '<p>After.</p>');
       fireEvent.click(screen.getByRole('radio', { name: 'Blogs' }));
       if (customSpacer) {
-        fireEvent.click(screen.getByRole('button', { name: 'Blogs Features:' }));
+        openSettings();
         fireEvent.change(screen.getByRole('textbox', { name: 'Custom Spacer' }), { target: { value: customSpacer } });
+        closeSettings();
       }
       const expected = prefix + (customSpacer || '<p>&nbsp;</p>') + bold + '<p>After.</p>';
       const preview = document.querySelector('.output-preview')!;
       expect(preview.innerHTML).toBe(expected);
       expect(preview.querySelector('[data-warning]')).toBeNull();
-      expect(screen.queryByText(/^Failed:/)).toBeNull();
+      expect(validationFailures()).toBe(0);
       fireEvent.click(screen.getByTitle('Copy HTML'));
       await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
       expect(writeText.mock.calls[0][0].replace(/>\s+</g, '><')).toBe(expected);
@@ -680,8 +967,9 @@ describe('WordToHtmlConverter', () => {
     enterHtml(converterOutput.html);
     fireEvent.click(screen.getByRole('radio', { name: mode }));
     if (mode === 'Shoppables') {
-      fireEvent.click(screen.getByRole('button', { name: 'Shoppables Features:' }));
+      openSettings();
       fireEvent.click(screen.getByRole('checkbox', { name: 'Spacing Rules' }));
+      closeSettings();
     }
     const preview = document.querySelector('.output-preview')!;
     expect(Array.from(preview.querySelectorAll('p')).map(p => p.getAttribute('data-warning'))).toEqual([
@@ -695,10 +983,10 @@ describe('WordToHtmlConverter', () => {
     render(<WordToHtmlConverter />);
     enterHtml(converterOutput.html);
     fireEvent.click(screen.getByRole('radio', { name: 'Blogs' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Blogs Features:' }));
-    const field = screen.getByRole('textbox', { name: 'Custom Spacer' });
     for (const [customSpacer, generic] of [['<p>Gap</p>', false], ['<div style="height:10px;"></div>', true], ['<p><strong>G</strong>ap</p>', false], ['<p>&#8203;</p>', true]] as const) {
-      fireEvent.change(field, { target: { value: customSpacer } });
+      openSettings();
+      fireEvent.change(screen.getByRole('textbox', { name: 'Custom Spacer' }), { target: { value: customSpacer } });
+      closeSettings();
       const preview = document.querySelector('.output-preview')!;
       expect(preview.firstElementChild?.getAttribute('data-warning')?.includes('fully bold paragraph') || false).toBe(generic);
       expect(preview.querySelector('h2')?.getAttribute('data-warning')).toContain('Missing spacing before heading');
@@ -712,14 +1000,15 @@ describe('WordToHtmlConverter', () => {
     enterHtml(kind === 'links' ? '<p><a href="/guide">Something</a></p>' : '<p><strong>Something</strong>\u200B</p>');
     fireEvent.click(screen.getByRole('radio', { name: 'Blogs' }));
     if (kind === 'links') {
-      fireEvent.click(screen.getByRole('button', { name: 'Blogs Features:' }));
+      openSettings();
       fireEvent.click(screen.getByRole('checkbox', { name: 'Wrap Links Strong & Underline' }));
+      closeSettings();
     }
     const preview = document.querySelector('.output-preview')!;
     expect(preview.firstElementChild?.innerHTML).toBe('&nbsp;');
     expect(preview.lastElementChild?.textContent).toBe('Something');
     expect(preview.querySelector('[data-warning]')).toBeNull();
-    expect(screen.queryByText(/^Failed:/)).toBeNull();
+    expect(validationFailures()).toBe(0);
   });
 
   it.each(['<div><p><strong>Gap</strong></p></div>', '<p style="height:10px"><strong>Gap</strong></p>'])('amended text setting retains legacy content through UI selection/Code/Blocks copies: %s', async (customSpacer) => {
@@ -729,8 +1018,9 @@ describe('WordToHtmlConverter', () => {
     try {
       render(<WordToHtmlConverter />);
       fireEvent.click(screen.getByRole('radio', { name: 'Blogs' }));
-      fireEvent.click(screen.getByRole('button', { name: 'Blogs Features:' }));
+      openSettings();
       fireEvent.change(screen.getByRole('textbox', { name: 'Custom Spacer' }), { target: { value: customSpacer } });
+      closeSettings();
       const source = '<p><strong>First.</strong></p><p>After.</p>';
       enterHtml(source);
       expect(document.querySelector('.output-preview')!.innerHTML).toBe(source);
@@ -741,7 +1031,7 @@ describe('WordToHtmlConverter', () => {
         const preview = document.querySelector('.output-preview')!;
         expect(preview.innerHTML).toBe(expected);
         expect(preview.querySelector('[data-warning]')).toBeNull();
-        expect(screen.queryByText(/^Failed:/)).toBeNull();
+        expect(validationFailures()).toBe(0);
         input = copySelection(preview, range => range.selectNodeContents(preview))['text/html'];
         expect(input).toBe(expected);
         expect(input).not.toMatch(/data-warning|data-w2h-spacer/);
@@ -766,14 +1056,15 @@ describe('WordToHtmlConverter', () => {
       enterHtml('<H2>Hello World</H2>\n<H3>The world is beautiful</H3><p>Actual body.</p><h3>Later section</h3>');
       fireEvent.click(screen.getByRole('radio', { name: 'Blogs' }));
       if (customSpacer) {
-        fireEvent.click(screen.getByRole('button', { name: 'Blogs Features:' }));
+        openSettings();
         fireEvent.change(screen.getByRole('textbox', { name: 'Custom Spacer' }), { target: { value: customSpacer } });
+        closeSettings();
       }
       const preview = document.querySelector('.output-preview')!;
       expect(preview.querySelector('h2')?.nextElementSibling).toBe(preview.querySelector('h3'));
       expect(Array.from(preview.children).map(node => node.tagName)).toEqual(['H2', 'H3', 'P', customSpacer ? 'DIV' : 'P', 'H3']);
       expect(preview.querySelector('[data-warning]')).toBeNull();
-      expect(screen.queryByText(/^Failed:/)).toBeNull();
+      expect(validationFailures()).toBe(0);
       const expected = '<h2><strong>Hello World</strong></h2>\n<h3><strong>The world is beautiful</strong></h3><p>Actual body.</p>'
         + (customSpacer || '<p>&nbsp;</p>') + '<h3><strong>Later section</strong></h3>';
       expect(copySelection(preview, range => range.selectNodeContents(preview))['text/html']).toBe(expected);
@@ -794,8 +1085,9 @@ describe('WordToHtmlConverter', () => {
     enterHtml(converterOutput.html);
     fireEvent.click(screen.getByRole('radio', { name: mode }));
     if (mode === 'Shoppables') {
-      fireEvent.click(screen.getByRole('button', { name: 'Shoppables Features:' }));
+      openSettings();
       fireEvent.click(screen.getByRole('checkbox', { name: 'Spacing Rules' }));
+      closeSettings();
     }
     const headings = document.querySelector('.output-preview')!.querySelectorAll('h3');
     expect(Array.from(headings).map(node => node.getAttribute('data-warning'))).toEqual([null, 'Missing spacing before heading: "Later section..."']);
@@ -820,17 +1112,20 @@ describe('WordToHtmlConverter', () => {
     expect(Array.from(preview.querySelectorAll('img')).map(image => image.getAttribute('data-warning'))).toEqual([
       null, null, 'Image 3 repeats image 1 (same source)',
     ]);
-    fireEvent.click(screen.getByRole('button', { name: 'Details' }));
+    fireEvent.click(screen.getByTitle('Validation'));
     expect(screen.getByText('Duplicate Images')).toBeTruthy();
     expect(screen.getByText('1 duplicate image occurrence(s) found')).toBeTruthy();
     const exported = new DOMParser().parseFromString(document.querySelector('pre code')!.textContent || '', 'text/html');
     expect(Array.from(exported.querySelectorAll('img')).map(image => image.getAttribute('src'))).toEqual(['/hero.png', '/other.png', '/hero.png']);
     expect(exported.querySelector('[data-warning]')).toBeNull();
+    closeDialog('Validation');
 
     fireEvent.click(screen.getByTitle('Preview'));
     fireEvent.click(screen.getByTitle('Hide Validation Warnings'));
     expect(preview.querySelector('img[data-warning]')).toBeNull();
+    fireEvent.click(screen.getByTitle('Validation'));
     expect(screen.getByText('1 duplicate image occurrence(s) found')).toBeTruthy();
+    closeDialog('Validation');
     fireEvent.click(screen.getByTitle('Show Validation Warnings'));
     expect(preview.querySelectorAll('img[data-warning]')).toHaveLength(1);
 
@@ -841,6 +1136,7 @@ describe('WordToHtmlConverter', () => {
     converterOutput.html = converterOutput.html.replace('src="/hero.png" alt="Another description"', 'src="/new.png" alt="Another description"');
     enterHtml(converterOutput.html);
     expect(preview.querySelector('img[data-warning]')).toBeNull();
+    fireEvent.click(screen.getByTitle('Validation'));
     expect(screen.queryByText('1 duplicate image occurrence(s) found')).toBeNull();
   });
 
@@ -869,7 +1165,7 @@ describe('WordToHtmlConverter', () => {
     render(<WordToHtmlConverter />);
     enterHtml('<p>Disclaimers matter.</p><p>Body.</p><p><strong><em>Disclaimer:</em></strong> Not advice.</p>');
     fireEvent.click(screen.getByRole('radio', { name: 'Blogs' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Blogs Features:' }));
+    openSettings();
     fireEvent.click(screen.getByRole('checkbox', { name: 'Normalize Disclaimer' }));
     const preview = document.querySelector('.output-preview')!;
     const paragraphs = Array.from(preview.querySelectorAll('p')).filter(p => /^Disclaimer/.test(p.textContent || ''));
@@ -1019,8 +1315,9 @@ describe('WordToHtmlConverter', () => {
     render(<WordToHtmlConverter />);
     enterHtml('<p>Read <a href="https://example.com/guide">our guide</a> first.</p>');
     fireEvent.click(screen.getByRole('radio', { name: 'Blogs' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Blogs Features:' }));
+    openSettings();
     expect(screen.getByRole('checkbox', { name: 'Link Attributes' }).getAttribute('data-state')).toBe('checked');
+    closeSettings();
     fireEvent.click(screen.getByTitle('Copy blocks'));
     const attributes = (link: Element | null | undefined) => [link?.getAttribute('target'), link?.getAttribute('rel')];
     const block = screen.getByText('Content', { exact: true }).closest('.group');
@@ -1033,15 +1330,18 @@ describe('WordToHtmlConverter', () => {
   it('accepts the Regular heading toggle and resets paragraph spacing when switching modes', () => {
     render(<WordToHtmlConverter />);
     enterHtml('<h2>Title</h2><p>First</p><p>Second</p>');
-    fireEvent.click(screen.getByRole('button', { name: 'Features:' }));
+    openSettings();
     fireEvent.click(screen.getByRole('checkbox', { name: 'Heading Strong Tags' }));
     expect(document.querySelector('.output-preview h2 strong')?.textContent).toBe('Title');
-    expect(screen.queryByText(/^Failed:/)).toBeNull();
+    expect(validationFailures()).toBe(0);
+    closeSettings();
 
     fireEvent.click(screen.getByRole('radio', { name: 'Blogs' }));
+    openSettings();
     fireEvent.click(screen.getByRole('checkbox', { name: 'Paragraph Spacing' }));
+    closeSettings();
     fireEvent.click(screen.getByRole('radio', { name: 'Shoppables' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Shoppables Features:' }));
+    openSettings();
     expect(screen.getByRole('checkbox', { name: 'Paragraph Spacing' }).getAttribute('data-state')).toBe('unchecked');
   });
 
@@ -1049,7 +1349,7 @@ describe('WordToHtmlConverter', () => {
     render(<WordToHtmlConverter />);
     enterHtml('<p>Body text.</p><p>Sources:</p><ol><li>Source one</li></ol>');
     fireEvent.click(screen.getByRole('radio', { name: 'Blogs' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Blogs Features:' }));
+    openSettings();
 
     const preview = document.querySelector('.output-preview')!;
     expect(preview.querySelector('p[style]')).toBeNull();
@@ -1061,7 +1361,7 @@ describe('WordToHtmlConverter', () => {
 
     expect(preview.querySelector('div[style="height:10px;"]')).not.toBeNull();
     expect(preview.innerHTML).not.toContain('&nbsp;');
-    expect(screen.queryByText(/^Failed:/)).toBeNull();
+    expect(validationFailures()).toBe(0);
   });
 
   it('shows and copies the custom spacer markup without the internal marker', async () => {
@@ -1073,7 +1373,7 @@ describe('WordToHtmlConverter', () => {
       render(<WordToHtmlConverter />);
       enterHtml('<p>Body text.</p><p>Sources:</p><ol><li>Source one</li></ol>');
       fireEvent.click(screen.getByRole('radio', { name: 'Blogs' }));
-      fireEvent.click(screen.getByRole('button', { name: 'Blogs Features:' }));
+      openSettings();
       fireEvent.change(screen.getByRole('textbox', { name: 'Custom Spacer' }), {
         target: { value: customSpacer },
       });
@@ -1081,6 +1381,7 @@ describe('WordToHtmlConverter', () => {
       const preview = document.querySelector('.output-preview')!;
       expect(preview.innerHTML).toContain(customSpacer);
       expect(preview.innerHTML).not.toContain('data-w2h-spacer');
+      closeSettings();
 
       fireEvent.click(screen.getByTitle('Copy HTML'));
       await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
@@ -1102,10 +1403,11 @@ describe('WordToHtmlConverter', () => {
     // A label split across elements is left unbolded, so the preview keeps a warning to strip.
     enterHtml('<p>Intro.</p><h2>Products</h2><ol><li><em>Top</em> option: <a href="/product">Buy product</a></li></ol>');
     fireEvent.click(screen.getByRole('radio', { name: 'Blogs' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Blogs Features:' }));
+    openSettings();
     fireEvent.change(screen.getByRole('textbox', { name: 'Custom Spacer' }), {
       target: { value: '<div style="height:10px;"></div>' },
     });
+    closeSettings();
     const preview = document.querySelector('.output-preview')!;
     const item = preview.querySelector('li')!;
     expect(item.getAttribute('data-warning')).toBe('Missing bold label before colon');
@@ -1364,10 +1666,11 @@ describe('WordToHtmlConverter', () => {
       render(<WordToHtmlConverter />);
       enterHtml(input);
       fireEvent.click(screen.getByRole('radio', { name: 'Blogs' }));
-      fireEvent.click(screen.getByRole('button', { name: 'Blogs Features:' }));
+      openSettings();
       fireEvent.change(screen.getByRole('textbox', { name: 'Custom Spacer' }), {
         target: { value: customSpacer },
       });
+      closeSettings();
 
       const payloads = copyAllBlocks(writeText);
       await waitFor(() => expect(writeText).toHaveBeenCalled());
@@ -1414,8 +1717,9 @@ describe('WordToHtmlConverter', () => {
       render(<WordToHtmlConverter />);
       enterHtml(input);
       fireEvent.click(screen.getByRole('radio', { name: 'Blogs' }));
-      fireEvent.click(screen.getByRole('button', { name: 'Blogs Features:' }));
+      openSettings();
       fireEvent.click(screen.getByRole('checkbox', { name: 'Paragraph Spacing' }));
+      closeSettings();
 
       const payloads = copyAllBlocks(writeText);
       await waitFor(() => expect(writeText).toHaveBeenCalled());
@@ -1433,16 +1737,17 @@ describe('WordToHtmlConverter', () => {
     render(<WordToHtmlConverter />);
     enterHtml('<p>Body text.</p>');
     fireEvent.click(screen.getByRole('radio', { name: 'Blogs' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Blogs Features:' }));
+    openSettings();
     fireEvent.change(screen.getByRole('textbox', { name: 'Custom Spacer' }), {
       target: { value: '<div style="height:10px;"></div>' },
     });
+    closeSettings();
 
     fireEvent.click(screen.getByRole('radio', { name: 'Regular' }));
     fireEvent.click(screen.getByRole('radio', { name: 'Blogs' }));
 
     if (!screen.queryByRole('textbox', { name: 'Custom Spacer' })) {
-      fireEvent.click(screen.getByRole('button', { name: 'Blogs Features:' }));
+      openSettings();
     }
     expect((screen.getByRole('textbox', { name: 'Custom Spacer' }) as HTMLInputElement).value)
       .toBe('<div style="height:10px;"></div>');
@@ -1452,7 +1757,7 @@ describe('WordToHtmlConverter', () => {
     render(<WordToHtmlConverter />);
     enterHtml('<p>Body text.</p>');
     fireEvent.click(screen.getByRole('radio', { name: 'Blogs' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Blogs Features:' }));
+    openSettings();
 
     const input = screen.getByRole('textbox', { name: 'Custom Spacer' });
     fireEvent.change(input, { target: { value: '<div style="height:10px;"></div>' } });
@@ -1468,8 +1773,9 @@ describe('WordToHtmlConverter', () => {
     render(<WordToHtmlConverter />);
     enterHtml('<h2>First</h2><p>Body</p><h2>Next</h2>');
     fireEvent.click(screen.getByRole('radio', { name: 'Blogs' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Blogs Features:' }));
+    openSettings();
     fireEvent.change(screen.getByRole('textbox', { name: 'Custom Spacer' }), { target: { value: '<div><style>body{display:none}</style><img src="x" onerror="window.__SPACER=1"></div>' } });
+    closeSettings();
     expect(document.querySelector('pre code')?.textContent).toContain('onerror');
     const safe = () => expect(document.querySelectorAll('.output-preview [onerror], .output-preview style, .output-preview script, .output-preview iframe')).toHaveLength(0);
     safe();
@@ -1483,7 +1789,7 @@ describe('WordToHtmlConverter', () => {
     render(<WordToHtmlConverter />);
     enterHtml('<p>Body text.</p><p>Sources:</p><ol><li>Source one</li></ol>');
     fireEvent.click(screen.getByRole('radio', { name: 'Blogs' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Blogs Features:' }));
+    openSettings();
 
     const preview = document.querySelector('.output-preview')!;
     fireEvent.change(screen.getByRole('textbox', { name: 'Custom Spacer' }), {
@@ -1501,7 +1807,7 @@ describe('WordToHtmlConverter', () => {
     render(<WordToHtmlConverter />);
     enterHtml('<p>Body text.</p><p>Sources:</p><ol><li>Source one</li></ol>');
     fireEvent.click(screen.getByRole('radio', { name: 'Blogs' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Blogs Features:' }));
+    openSettings();
 
     const preview = document.querySelector('.output-preview')!;
     const input = screen.getByRole('textbox', { name: 'Custom Spacer' });
@@ -1521,7 +1827,7 @@ describe('WordToHtmlConverter', () => {
     render(<WordToHtmlConverter />);
     enterHtml('<p>Body text.</p><p>Sources:</p><ol><li>Source one</li></ol>');
     fireEvent.click(screen.getByRole('radio', { name: 'Blogs' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Blogs Features:' }));
+    openSettings();
     fireEvent.change(screen.getByRole('textbox', { name: 'Custom Spacer' }), { target: { value: markup } });
     fireEvent.click(screen.getByRole('checkbox', { name: 'Sanitize the spacer markup' }));
 
@@ -1536,7 +1842,7 @@ describe('WordToHtmlConverter', () => {
     const draft = (alt: string, draftSrc: string) => `<p>Body text.</p><p><img src="${draftSrc}">Alt Image Text: ${alt}</p><p>Link to: <a href="${href}">${href}</a></p><h2>Final Thoughts</h2><p>Done.</p>`;
     const { unmount } = render(<WordToHtmlConverter />);
     fireEvent.click(screen.getByRole('radio', { name: 'Blogs' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Blogs Features:' }));
+    openLibrary();
     const shopifyHtml = `<div style="text-align: center;"><a href="${href}" target="_blank" rel="noopener"><img src="${src}" alt="Kill Weeds. Keep Your Lawn. Shop Weed Killer For Lawns." style="float: none;"></a></div>`;
     fireEvent.change(screen.getByRole('textbox', { name: 'Shopify HTML' }), { target: { value: shopifyHtml } });
     fireEvent.click(screen.getByRole('button', { name: 'Save images' }));
@@ -1562,12 +1868,12 @@ describe('WordToHtmlConverter', () => {
     expect(image?.getAttribute('alt')).toBe('Kill Weeds. Keep Your Lawn: Shop Weed Killer For Lawns');
     expect(preview.textContent).not.toMatch(/Alt Image Text|Link to/);
     expect(preview.querySelector('[data-warning]')).toBeNull();
-    expect(screen.queryByText(/^Failed:/)).toBeNull();
+    expect(validationFailures()).toBe(0);
 
     // An image CTA matching no saved picture stays as text,
     // reported in the validation panel, not highlighted in the preview
     enterHtml(draft('Shop Grass Seed', 'https://lh7-rt.googleusercontent.com/docsz/d#fp200'));
-    await waitFor(() => expect(screen.queryByText(/^Failed:/)).not.toBeNull(), { timeout: 5000 });
+    await waitFor(() => expect(validationFailures()).toBeGreaterThan(0), { timeout: 5000 });
     expect(preview.querySelector('img')).toBeNull();
     expect(preview.textContent).toContain('Alt Image Text: Shop Grass Seed');
     expect(preview.querySelector('[data-warning]')).toBeNull();
@@ -1577,7 +1883,7 @@ describe('WordToHtmlConverter', () => {
     localStorage.clear();
     render(<WordToHtmlConverter />);
     fireEvent.click(screen.getByRole('radio', { name: 'Blogs' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Blogs Features:' }));
+    openLibrary();
     const entry = (alt: string, src: string) => ({ host: 'lawnsynergy.com', alt, src });
     const file = (name: string, entries: object[]) =>
       new File([JSON.stringify(entries)], name, { type: 'application/json' });
@@ -1586,7 +1892,7 @@ describe('WordToHtmlConverter', () => {
       entry('Shop Weed Killer', 'https://cdn.shopify.com/a.png'),
       entry('Shop Grass Seed', 'https://cdn.shopify.com/b.png'),
     ]);
-    fireEvent.change(screen.getByLabelText('Import saved images'), { target: { files: [fileA, fileB] } });
+    fireEvent.change(screen.getByLabelText('Image library JSON files'), { target: { files: [fileA, fileB] } });
     await waitFor(() => expect(screen.getByText('Image Library (2)')).toBeTruthy());
     expect(toast).toHaveBeenLastCalledWith({ title: '2 new images saved', description: '1 already saved.' });
   });
@@ -1595,16 +1901,16 @@ describe('WordToHtmlConverter', () => {
     localStorage.clear();
     render(<WordToHtmlConverter />);
     fireEvent.click(screen.getByRole('radio', { name: 'Blogs' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Blogs Features:' }));
+    openLibrary();
     const invalid = new File(['not JSON'], 'broken.json', { type: 'application/json' });
     const unreadable = new File(['[]'], 'unreadable.json', { type: 'application/json' });
     vi.spyOn(unreadable, 'text').mockRejectedValue(new Error('read failed'));
     const valid = new File([JSON.stringify([{ host: 'store.com', alt: 'Keep', src: 'https://cdn.shopify.com/keep.png' }])], 'valid.json', { type: 'application/json' });
-    fireEvent.change(screen.getByLabelText('Import saved images'), { target: { files: [invalid, unreadable, valid] } });
+    fireEvent.change(screen.getByLabelText('Image library JSON files'), { target: { files: [invalid, unreadable, valid] } });
     await waitFor(() => expect(screen.getByText('Image Library (1)')).toBeTruthy());
     expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: 'Image library import failed', description: expect.stringContaining('broken.json, unreadable.json'), variant: 'destructive' }));
     vi.mocked(toast).mockClear();
-    fireEvent.change(screen.getByLabelText('Import saved images'), { target: { files: [invalid] } });
+    fireEvent.change(screen.getByLabelText('Image library JSON files'), { target: { files: [invalid] } });
     await waitFor(() => expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: 'Image library import failed' })));
     expect(toast).not.toHaveBeenCalledWith(expect.objectContaining({ title: '0 new images saved' }));
     expect(screen.getByText('Image Library (1)')).toBeTruthy();
@@ -1619,12 +1925,12 @@ describe('WordToHtmlConverter', () => {
     localStorage.setItem('word-to-html:image-library', JSON.stringify([entry('A')]));
     render(<WordToHtmlConverter />);
     fireEvent.click(screen.getByRole('radio', { name: 'Blogs' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Blogs Features:' }));
+    openLibrary();
     let finishRead!: (text: string) => void;
     const pending = new Promise<string>(resolve => { finishRead = resolve; });
     const file = new File([''], 'library.json', { type: 'application/json' });
     vi.spyOn(file, 'text').mockReturnValue(pending);
-    fireEvent.change(screen.getByLabelText('Import saved images'), { target: { files: [file] } });
+    fireEvent.change(screen.getByLabelText('Image library JSON files'), { target: { files: [file] } });
 
     if (action === 'save') {
       fireEvent.change(screen.getByRole('textbox', { name: 'Shopify HTML' }), {
@@ -1651,7 +1957,7 @@ describe('WordToHtmlConverter', () => {
     localStorage.setItem('word-to-html:image-library', JSON.stringify([entry('A')]));
     render(<StrictMode><WordToHtmlConverter /></StrictMode>);
     fireEvent.click(screen.getByRole('radio', { name: 'Blogs' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Blogs Features:' }));
+    openLibrary();
     const finishReads: ((text: string) => void)[] = [];
     const files = ['first.json', 'second.json'].map(name => {
       const pending = new Promise<string>(resolve => { finishReads.push(resolve); });
@@ -1659,7 +1965,7 @@ describe('WordToHtmlConverter', () => {
       vi.spyOn(file, 'text').mockReturnValue(pending);
       return file;
     });
-    files.forEach(file => fireEvent.change(screen.getByLabelText('Import saved images'), { target: { files: [file] } }));
+    files.forEach(file => fireEvent.change(screen.getByLabelText('Image library JSON files'), { target: { files: [file] } }));
 
     await act(async () => {
       for (const index of reverse ? [1, 0] : [0, 1]) {
@@ -1683,11 +1989,11 @@ describe('WordToHtmlConverter', () => {
     vi.spyOn(imageFingerprint, 'loadFingerprint').mockReturnValue(new Promise(resolve => { finishLoad = resolve; }));
     render(<WordToHtmlConverter />);
     fireEvent.click(screen.getByRole('radio', { name: 'Blogs' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Blogs Features:' }));
+    openLibrary();
     let finishRead!: (text: string) => void;
     const file = new File([''], 'library.json', { type: 'application/json' });
     vi.spyOn(file, 'text').mockReturnValue(new Promise(resolve => { finishRead = resolve; }));
-    fireEvent.change(screen.getByLabelText('Import saved images'), { target: { files: [file] } });
+    fireEvent.change(screen.getByLabelText('Image library JSON files'), { target: { files: [file] } });
     const pixels = new Uint8Array(imageFingerprint.FINGERPRINT_LENGTH).fill(30);
     const incoming = { ...entry, alt: 'C', src: 'https://cdn.shopify.com/C.png', fp: imageFingerprint.encodeFingerprint(pixels) };
     await act(async () => {
@@ -1705,7 +2011,7 @@ describe('WordToHtmlConverter', () => {
     localStorage.clear();
     render(<WordToHtmlConverter />);
     fireEvent.click(screen.getByRole('radio', { name: 'Blogs' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Blogs Features:' }));
+    openLibrary();
     const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
       throw new DOMException('full', 'QuotaExceededError');
     });
@@ -1743,7 +2049,7 @@ describe('WordToHtmlConverter', () => {
     );
 
     // The checkbox turns the library off, and the choice is remembered
-    fireEvent.click(screen.getByRole('button', { name: 'Blogs Features:' }));
+    openSettings();
     fireEvent.click(screen.getByRole('checkbox', { name: 'Image Library (Shopify)' }));
     expect(document.querySelector('.output-preview img')).toBeNull();
     expect(screen.queryByRole('textbox', { name: 'Shopify HTML' })).toBeNull();
@@ -1780,14 +2086,14 @@ describe('WordToHtmlConverter', () => {
     // inserted; the hold shows in the validation panel, not as a preview
     // highlight (highlighting is for errors)
     enterHtml(draft('Shop Fungicide', 'https://lh7-rt.googleusercontent.com/docsz/img#fp200'));
-    await waitFor(() => expect(screen.queryByText(/^Failed:/)).not.toBeNull(), { timeout: 5000 });
+    await waitFor(() => expect(validationFailures()).toBeGreaterThan(0), { timeout: 5000 });
     expect(preview.querySelector('img')).toBeNull();
     expect(preview.textContent).toContain('Alt Image Text: Shop Fungicide');
     expect(preview.querySelector('[data-warning]')).toBeNull();
 
     // Unreadable draft picture: the alt-only match is never applied
     enterHtml(draft('Shop Fungicide', 'https://lh7-rt.googleusercontent.com/docsz/unreadable'));
-    await waitFor(() => expect(screen.queryByText(/^Failed:/)).not.toBeNull(), { timeout: 5000 });
+    await waitFor(() => expect(validationFailures()).toBeGreaterThan(0), { timeout: 5000 });
     expect(preview.querySelector('img')).toBeNull();
     expect(preview.querySelector('[data-warning]')).toBeNull();
   }, 20000);
@@ -1869,7 +2175,7 @@ describe('WordToHtmlConverter', () => {
     enterHtml(draft(''));
     await waitFor(() => expect(sources()).toEqual([srcA, srcB]));
     expect(load).toHaveBeenCalledTimes(2);
-    expect(screen.queryByText(/^Failed:/)).toBeNull();
+    expect(validationFailures()).toBe(0);
   });
 
   it('keeps matched table-cell image links in preview, Code and Blocks copies', async () => {
@@ -1895,7 +2201,7 @@ describe('WordToHtmlConverter', () => {
       await waitFor(() => expect(preview.querySelector('td > a > img')?.getAttribute('src')).toBe(src));
       expect(preview.querySelector('td > a')?.getAttribute('href')).toBe(href);
       expect(preview.textContent).not.toMatch(/Alt Text|Link to|Shop now/);
-      expect(screen.queryByText(/^Failed:/)).toBeNull();
+      expect(validationFailures()).toBe(0);
       fireEvent.click(screen.getByTitle('Copy HTML'));
       await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
       const code = new DOMParser().parseFromString(writeText.mock.calls[0][0], 'text/html');
@@ -1951,14 +2257,15 @@ describe('WordToHtmlConverter', () => {
       .mockImplementationOnce(() => new Promise(resolve => { finishNew = resolve; }));
     render(<WordToHtmlConverter />);
     fireEvent.click(screen.getByRole('radio', { name: 'Blogs' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Blogs Features:' }));
     const draft = (name: string) => `<h2>${name}</h2><p><img src="https://draft.test/${name}" alt="${name}"></p><p>Link to: <a href="https://store.com/products/item">Shop</a></p>`;
     enterHtml(draft('First'));
     expect(document.querySelector('.output-preview h2')?.textContent).toBe('First');
     expect(document.querySelector('.output-preview img')).toBeNull();
     expect(screen.queryByRole('dialog')).toBeNull();
     fireEvent.click(screen.getByTitle('Preview'));
+    openSettings();
     fireEvent.click(screen.getByRole('checkbox', { name: 'Heading Strong Tags' }));
+    closeSettings();
     expect(document.querySelector('.output-preview h2 strong')).toBeNull();
 
     const oldSignal = load.mock.calls[0][1];
@@ -1981,9 +2288,9 @@ describe('WordToHtmlConverter', () => {
     render(<WordToHtmlConverter />);
     fireEvent.click(screen.getByRole('radio', { name: 'Blogs' }));
     enterHtml('<p><img src="https://draft.test/unreadable"></p>');
-    await waitFor(() => expect(screen.queryByText(/^Failed:/)).not.toBeNull());
+    await waitFor(() => expect(validationFailures()).toBeGreaterThan(0));
     expect(document.querySelector('.output-preview img')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Details' }));
+    fireEvent.click(screen.getByTitle('Validation'));
     expect(screen.getByText('1 draft image(s) without a verified saved picture match')).toBeTruthy();
   });
 });
