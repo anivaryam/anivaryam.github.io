@@ -73,6 +73,7 @@ export default function ImageExtractorPage() {
 
         <div className="max-w-7xl mx-auto">
           <ImageExtractorTool />
+          <p className="mt-5 text-sm text-muted-foreground">Need exact dimensions or several sizes after extraction? <Link className="text-primary underline underline-offset-4" to="/tools/image-resizer">Batch resize your downloaded images</Link>, keeping their filenames.</p>
         </div>
       </div>
     </Layout>

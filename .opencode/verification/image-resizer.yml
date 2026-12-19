@@ -1,0 +1,10 @@
+processes:
+  web:
+    dir: ../..
+    cmd: npx vite preview --host 127.0.0.1 --port ${ports.web.http} --strictPort
+    ports:
+      http: 0
+    ready_when:
+      http: '${urls.web.http}/tools/image-resizer/'
+    ready_timeout: 60
+    foreign_listener: reject

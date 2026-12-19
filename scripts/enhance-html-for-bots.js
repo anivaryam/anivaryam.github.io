@@ -640,6 +640,12 @@ function preRenderToolContent(tool) {
   // Extract intro paragraphs from the tool component
   const introText = extractToolIntroParagraphs(tool.id);
   const hasIntro = introText && introText.length > 50;
+  const guides = tool.id === 'image-resizer'
+    ? JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'src', 'data', 'imageResizerGuides.json'), 'utf-8'))
+    : [];
+  const guideContent = guides.map(guide =>
+    `<section id="${escapeHtml(guide.id)}"><h2>${escapeHtml(guide.title)}</h2><p>${escapeHtml(guide.body)}</p></section>`
+  ).join('\n');
   
   return `
     <noscript>
@@ -663,6 +669,7 @@ function preRenderToolContent(tool) {
             Perfect for developers, content editors, technical writers, and anyone who needs to ${escapeHtml(tool.description.toLowerCase())}. All processing happens locally in your browser, ensuring your data never leaves your device.
           </p>
         </section>
+        ${guideContent}
         <nav style="margin-top: 2rem; padding-top: 1rem; border-top: 1px solid #e5e7eb;">
           <a href="/tools" style="color: #22c55e; text-decoration: none;">← Back to Tools</a> | 
           <a href="/" style="color: #22c55e; text-decoration: none;">Home</a>

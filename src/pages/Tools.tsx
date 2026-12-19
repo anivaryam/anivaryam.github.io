@@ -167,8 +167,8 @@ const tools = [
   },
   {
     id: "image-resizer",
-    title: "Image Resizer for SEO Content",
-    description: "Resize images to exact client and placement specs — blog hero, thumbnail, inline image, vCTA. Check dimensions, resize with fill/fit/exact modes, and download. Presets saved per client.",
+    title: "Free Image Resizer",
+    description: "Resize by pixels, percentage, popular sizes, or saved client presets. Adjust crops, target a KB limit, and batch-download with original filenames. No uploads or signup.",
     icon: ImageDown,
     path: "/tools/image-resizer",
     color: "text-[hsl(var(--syntax-cyan))]",

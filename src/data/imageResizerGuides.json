@@ -1,0 +1,17 @@
+[
+  {
+    "id": "resize-for-social-media",
+    "title": "Resize a photo for a social post or thumbnail",
+    "body": "Choose Popular image sizes, then select a square post, portrait, story cover, profile picture, or video thumbnail. Use Fill and move the crop controls to keep faces or text in view. Choose Fit if the whole picture must remain visible. These are useful starting sizes; check the destination's current requirements before publishing."
+  },
+  {
+    "id": "resize-image-under-200kb",
+    "title": "Resize an image to under 200 KB",
+    "body": "Choose JPG or WebP and enter 200 in Maximum file size. The tool tests progressively lower quality while keeping your chosen pixel dimensions. If the limit cannot be reached, reduce the dimensions or increase the limit and try again. PNG is lossless, so its quality cannot be reduced. Here, 1 KB means 1,024 bytes."
+  },
+  {
+    "id": "batch-resize-product-images",
+    "title": "Batch resize product photos or every client placement",
+    "body": "Choose up to 20 images together. Use Quick Resize with the aspect-ratio lock to keep each product photo in proportion, or select a saved client and enable Generate every placement. Resize the batch and download its ZIP. Separate numbered size folders prevent duplicate filenames from overwriting each other; uploaded filenames are preserved inside."
+  }
+]

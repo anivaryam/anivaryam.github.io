@@ -76,6 +76,7 @@ breadcrumbs={[
 
         <div className="max-w-6xl mx-auto">
           <ImageTool />
+          <p className="mt-5 text-sm text-muted-foreground">Need crop previews, a maximum KB limit, or batch sizes? <Link className="text-primary underline underline-offset-4" to="/tools/image-resizer">Open the Image Resizer</Link> — images stay on your device.</p>
         </div>
 
         {/* Tool Description Section */}

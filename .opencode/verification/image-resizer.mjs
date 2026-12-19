@@ -1,0 +1,301 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import JSZip from 'jszip';
+
+// Use a locally installed Playwright, or an explicitly supplied tool installation.
+// No browser/test dependency is added to the application.
+const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright');
+const base = process.env.PROC_COMPOSE_URL_WEB_HTTP;
+assert(base, 'Run this check with the image-resizer proc-compose configuration.');
+const artifacts = process.env.PROC_COMPOSE_ARTIFACT_DIR;
+assert(artifacts, 'A manager-owned artifact directory is required.');
+const filename = 'Café 商品__ photo 01.PNG';
+const passes = [];
+let gate = 'browser preflight';
+let browser;
+let mainPage;
+const errors = [];
+const methods = [];
+
+function passed(name) { passes.push(name); }
+
+async function waitForResult(page) {
+  await page.getByRole('region', { name: 'Resized images' }).waitFor();
+}
+
+async function resize(page, multiple = false) {
+  await page.getByRole('button', { name: multiple ? 'Resize images' : 'Resize image', exact: true }).click();
+  await waitForResult(page);
+}
+
+async function download(page, button, expectedName, tag) {
+  const pending = page.waitForEvent('download');
+  await button.click();
+  const item = await pending;
+  assert.equal(item.suggestedFilename(), expectedName);
+  const target = path.join(artifacts, tag);
+  await item.saveAs(target);
+  assert.equal(await item.failure(), null);
+  return fs.readFile(target);
+}
+
+async function imageInfo(page, buffer, type) {
+  return page.evaluate(async ({ base64, type }) => {
+    const bytes = Uint8Array.from(atob(base64), character => character.charCodeAt(0));
+    const bitmap = await createImageBitmap(new Blob([bytes], { type }));
+    const canvas = document.createElement('canvas');
+    canvas.width = bitmap.width;
+    canvas.height = bitmap.height;
+    const context = canvas.getContext('2d');
+    context.drawImage(bitmap, 0, 0);
+    const center = [...context.getImageData(Math.floor(canvas.width / 2), Math.floor(canvas.height / 2), 1, 1).data];
+    const corner = [...context.getImageData(0, 0, 1, 1).data];
+    bitmap.close();
+    return { width: canvas.width, height: canvas.height, center, corner };
+  }, { base64: buffer.toString('base64'), type });
+}
+
+async function makeImage(page, width, height, kind = 'color') {
+  return page.evaluate(async ({ width, height, kind }) => {
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const context = canvas.getContext('2d');
+    if (kind === 'noise') {
+      const pixels = context.createImageData(width, height);
+      let seed = 42;
+      for (let i = 0; i < pixels.data.length; i += 4) {
+        for (let channel = 0; channel < 3; channel++) {
+          seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+          pixels.data[i + channel] = seed >>> 24;
+        }
+        pixels.data[i + 3] = 255;
+      }
+      context.putImageData(pixels, 0, 0);
+    } else if (kind !== 'transparent') {
+      context.fillStyle = '#ef4444';
+      context.fillRect(0, 0, width / 2, height);
+      context.fillStyle = '#2563eb';
+      context.fillRect(width / 2, 0, width / 2, height);
+    }
+    const encode = quality => new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', quality));
+    const minimum = await encode(0.1);
+    const maximum = await encode(0.85);
+    return {
+      png: canvas.toDataURL('image/png').split(',')[1],
+      budgetKB: Math.ceil((minimum.size + maximum.size) / 2 / 1024),
+    };
+  }, { width, height, kind });
+}
+
+async function upload(page, payloads) {
+  await page.getByLabel('Upload images', { exact: true }).setInputFiles(payloads);
+  await page.getByRole('list', { name: 'Selected images' }).waitFor();
+  await page.waitForFunction(() => !document.querySelector('input[aria-label="Upload images"]').disabled);
+}
+
+try {
+  browser = await chromium.launch({ headless: true });
+  const context = await browser.newContext({ viewport: { width: 1365, height: 1000 }, permissions: ['clipboard-read', 'clipboard-write'] });
+  context.on('request', request => methods.push(request.method()));
+  context.on('page', page => page.on('pageerror', error => errors.push(error.message)));
+  await context.addInitScript(() => {
+    if (location.origin === 'null') return;
+    if (!localStorage.getItem('image-resizer-presets')) {
+      localStorage.setItem('image-resizer-presets', JSON.stringify([{
+        id: 'existing', name: 'Private client name', placements: [
+          { id: 'hero', name: 'Hero', width: 300, height: 200 },
+          { id: 'square', name: 'Square', width: 100, height: 100 },
+        ],
+      }]));
+    }
+  });
+  const page = await context.newPage();
+  mainPage = page;
+  page.setDefaultTimeout(10000);
+
+  gate = 'direct production route and SEO parity';
+  const response = await fetch(`${base}/tools/image-resizer/`);
+  assert.equal(response.status, 200);
+  const html = await response.text();
+  assert.equal(html, await fs.readFile('dist/tools/image-resizer/index.html', 'utf8'));
+  const staticTitle = html.match(/<title>([^<]+)<\/title>/)[1];
+  await page.goto(`${base}/tools/image-resizer/`);
+  await page.getByRole('heading', { name: 'Free Online Image Resizer', exact: true }).waitFor();
+  assert.equal(await page.getByRole('dialog').count(), 0);
+  await page.waitForFunction(expected => document.title === expected, staticTitle);
+  assert.equal(await page.locator('link[rel="canonical"]').getAttribute('href'), 'https://anivaryam.github.io/tools/image-resizer');
+  assert.equal(await page.getByRole('region', { name: 'Image resizing guides' }).getByRole('article').count(), 3);
+  passed(gate);
+
+  const landscape = await makeImage(page, 600, 400);
+  const payload = { name: filename, mimeType: 'image/png', buffer: Buffer.from(landscape.png, 'base64') };
+  gate = 'quick resize, keyboard navigation, and exact uploaded filename';
+  await upload(page, [payload]);
+  assert.equal(await page.getByLabel('Width (px)', { exact: true }).inputValue(), '600');
+  await page.getByLabel('Width (px)', { exact: true }).focus();
+  await page.keyboard.press('Tab');
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'resize-height');
+  await page.getByLabel('Width (px)', { exact: true }).fill('300');
+  assert.equal(await page.getByLabel('Height (px)', { exact: true }).inputValue(), '200');
+  await resize(page);
+  const original = await download(page, page.getByRole('button', { name: 'Download image', exact: true }), filename, 'quick.png');
+  const quickInfo = await imageInfo(page, original, 'image/png');
+  assert.deepEqual([quickInfo.width, quickInfo.height], [300, 200]);
+  passed(gate);
+
+  gate = 'stale output invalidation';
+  await page.getByLabel('Width (px)', { exact: true }).fill('240');
+  assert.equal(await page.getByRole('region', { name: 'Resized images' }).count(), 0);
+  assert.equal(await page.getByRole('button', { name: 'Download image', exact: true }).count(), 0);
+  passed(gate);
+
+  gate = 'crop preview and actual output agree at both extremes';
+  await page.getByLabel('Resize for', { exact: true }).selectOption('preset');
+  await page.getByLabel('Popular size', { exact: true }).selectOption('profile');
+  const crop = page.getByLabel('Horizontal crop position', { exact: false });
+  await crop.focus();
+  await crop.press('Home');
+  assert.equal(await page.getByAltText('Crop preview', { exact: true }).evaluate(element => element.style.objectPosition), '0% 50%');
+  await resize(page);
+  const left = await download(page, page.getByRole('button', { name: 'Download image', exact: true }), filename, 'crop-left.png');
+  assert.deepEqual((await imageInfo(page, left, 'image/png')).center, [239, 68, 68, 255]);
+  await crop.focus();
+  await crop.press('End');
+  await resize(page);
+  const right = await download(page, page.getByRole('button', { name: 'Download image', exact: true }), filename, 'crop-right.png');
+  assert.deepEqual((await imageInfo(page, right, 'image/png')).center, [37, 99, 235, 255]);
+  passed(gate);
+
+  gate = 'format conversion changes only extension and JPEG handles transparency';
+  const transparent = await makeImage(page, 40, 40, 'transparent');
+  await upload(page, [{ ...payload, buffer: Buffer.from(transparent.png, 'base64') }]);
+  await page.getByLabel('Output format', { exact: true }).selectOption('jpeg');
+  await resize(page);
+  const jpgName = filename.slice(0, -3) + 'jpg';
+  const jpg = await download(page, page.getByRole('button', { name: 'Download image', exact: true }), jpgName, 'transparent.jpg');
+  assert.deepEqual([...jpg.subarray(0, 2)], [255, 216]);
+  const jpgInfo = await imageInfo(page, jpg, 'image/jpeg');
+  assert(jpgInfo.corner.slice(0, 3).every(channel => channel >= 254));
+  await page.getByLabel('Output format', { exact: true }).selectOption('webp');
+  await resize(page);
+  const webp = await download(page, page.getByRole('button', { name: 'Download image', exact: true }), filename.slice(0, -3) + 'webp', 'transparent.webp');
+  assert.equal(webp.subarray(0, 4).toString(), 'RIFF');
+  assert.equal((await imageInfo(page, webp, 'image/webp')).corner[3], 0);
+  passed(gate);
+
+  gate = 'actual KB limit enforcement with fixed dimensions';
+  const noise = await makeImage(page, 800, 600, 'noise');
+  await upload(page, [{ ...payload, buffer: Buffer.from(noise.png, 'base64') }]);
+  await page.getByLabel('Resize for', { exact: true }).selectOption('pixels');
+  await page.getByLabel('Width (px)', { exact: true }).fill('800');
+  await page.getByLabel('Height (px)', { exact: true }).fill('600');
+  await page.getByLabel('Output format', { exact: true }).selectOption('jpeg');
+  await page.getByLabel('Maximum file size (KB, optional)', { exact: true }).fill(String(noise.budgetKB));
+  await resize(page);
+  const limited = await download(page, page.getByRole('button', { name: 'Download image', exact: true }), jpgName, 'budget.jpg');
+  assert(limited.length <= noise.budgetKB * 1024);
+  const limitedInfo = await imageInfo(page, limited, 'image/jpeg');
+  assert.deepEqual([limitedInfo.width, limitedInfo.height], [800, 600]);
+  passed(gate);
+
+  gate = 'unattainable JPG and PNG budgets never expose oversized downloads';
+  await page.getByLabel('Maximum file size (KB, optional)', { exact: true }).fill('1');
+  await page.getByRole('button', { name: 'Resize image', exact: true }).click();
+  await page.getByRole('alert').filter({ hasText: 'Cannot meet this file-size limit' }).waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Download image', exact: true }).count(), 0);
+  await page.getByLabel('Output format', { exact: true }).selectOption('png');
+  await page.getByRole('button', { name: 'Resize image', exact: true }).click();
+  await page.getByRole('alert').filter({ hasText: 'PNG cannot meet this file-size limit' }).waitFor();
+  assert.equal(await page.getByRole('region', { name: 'Resized images' }).count(), 0);
+  passed(gate);
+
+  gate = 'percentage batch ZIP preserves duplicate names and each original ratio';
+  await page.getByLabel('Maximum file size (KB, optional)', { exact: true }).fill('');
+  await page.getByLabel('Output format', { exact: true }).selectOption('original');
+  await page.getByLabel('Resize for', { exact: true }).selectOption('percent');
+  await page.getByLabel('Scale (%)', { exact: true }).fill('50');
+  const portrait = await makeImage(page, 400, 600);
+  await upload(page, [payload, { ...payload, buffer: Buffer.from(portrait.png, 'base64') }]);
+  await resize(page, true);
+  const zipBytes = await download(page, page.getByRole('button', { name: 'Download ZIP (2)', exact: true }), 'resized-images.zip', 'percentage.zip');
+  const zip = await JSZip.loadAsync(zipBytes);
+  const entries = Object.values(zip.files).filter(entry => !entry.dir);
+  assert.deepEqual(entries.map(entry => entry.name), [`1-300x200/${filename}`, `2-200x300/${filename}`]);
+  const firstInfo = await imageInfo(page, await entries[0].async('nodebuffer'), 'image/png');
+  const secondInfo = await imageInfo(page, await entries[1].async('nodebuffer'), 'image/png');
+  assert.deepEqual([firstInfo.width, firstInfo.height, secondInfo.width, secondInfo.height], [300, 200, 200, 300]);
+  passed(gate);
+
+  gate = 'saved client placements export all combinations without renaming';
+  await page.getByLabel('Resize for', { exact: true }).selectOption('client');
+  assert.equal(await page.getByLabel('Client', { exact: true }).inputValue(), 'existing');
+  await page.getByLabel('Generate every placement for this client', { exact: true }).check();
+  await resize(page, true);
+  const clientZip = await download(page, page.getByRole('button', { name: 'Download ZIP (4)', exact: true }), 'resized-images.zip', 'placements.zip');
+  const clientFiles = Object.values((await JSZip.loadAsync(clientZip)).files).filter(entry => !entry.dir);
+  assert.equal(clientFiles.length, 4);
+  assert(clientFiles.every(entry => entry.name.endsWith(`/${filename}`)));
+  passed(gate);
+
+  gate = 'settings share link excludes private data and restores in a fresh tab';
+  await page.getByRole('button', { name: 'Share settings', exact: true }).click();
+  await page.getByRole('button', { name: 'Link copied', exact: true }).waitFor();
+  const share = await page.evaluate(() => navigator.clipboard.readText());
+  assert(!decodeURIComponent(share).includes(filename));
+  assert(!share.includes('Private') && !share.includes('existing') && !share.includes('client'));
+  const sharedPage = await context.newPage();
+  await sharedPage.goto(share);
+  await sharedPage.getByLabel('Width (px)', { exact: true }).waitFor();
+  assert.equal(await sharedPage.getByLabel('Width (px)', { exact: true }).inputValue(), '300');
+  assert.equal(await sharedPage.getByLabel('Height (px)', { exact: true }).inputValue(), '200');
+  assert.equal(await sharedPage.getByRole('list', { name: 'Selected images' }).count(), 0);
+  await sharedPage.close();
+  passed(gate);
+
+  gate = 'mobile sample, responsive layout, accessible actions and original filename';
+  const mobile = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  mobile.on('request', request => methods.push(request.method()));
+  const mobilePage = await mobile.newPage();
+  mobilePage.on('pageerror', error => errors.push(error.message));
+  await mobilePage.goto(`${base}/tools/image-resizer/`);
+  await mobilePage.getByRole('button', { name: 'Try a sample image', exact: true }).click();
+  await mobilePage.getByRole('list', { name: 'Selected images' }).waitFor();
+  await mobilePage.getByLabel('Width (px)', { exact: true }).fill('600');
+  await resize(mobilePage);
+  await download(mobilePage, mobilePage.getByRole('button', { name: 'Download image', exact: true }), 'Sample image.png', 'mobile.png');
+  assert(await mobilePage.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await mobilePage.getByRole('button', { name: 'Resize image', exact: true }).scrollIntoViewIfNeeded();
+  const actionBox = await mobilePage.getByRole('button', { name: 'Download image', exact: true }).boundingBox();
+  assert(actionBox && actionBox.x >= 0 && actionBox.x + actionBox.width <= 391);
+  await mobilePage.screenshot({ path: path.join(artifacts, 'mobile.png.preview.png') });
+  await page.getByRole('region', { name: 'Resized images' }).scrollIntoViewIfNeeded();
+  await page.screenshot({ path: path.join(artifacts, 'desktop.png') });
+  await mobile.close();
+  passed(gate);
+
+  gate = 'local processing and browser runtime errors';
+  assert.equal(methods.filter(method => !['GET', 'HEAD'].includes(method)).length, 0);
+  assert.deepEqual(errors, []);
+  passed(gate);
+
+  await fs.writeFile(process.env.PROC_COMPOSE_ENVIRONMENT_REPORT, JSON.stringify({
+    observations: [{
+      name: 'image-resizer production artifact', status: 'matched',
+      expected: 'HTTP 200 serving this worktree dist page with working resize controls',
+      observed: 'Exact static HTML match; runtime title, canvas pixels/bytes, downloads and ZIP verified',
+    }],
+  }));
+  console.log(JSON.stringify({ status: 'passed', checks: passes, count: passes.length }));
+} catch (error) {
+  const pageState = mainPage && !mainPage.isClosed() ? await mainPage.evaluate(() => ({
+    title: document.title,
+    headings: Array.from(document.querySelectorAll('h1'), heading => heading.textContent.trim()),
+    rootChildren: document.getElementById('root')?.childElementCount,
+  })).catch(() => null) : null;
+  console.error(JSON.stringify({ status: 'failed', firstFailedGate: gate, cause: String(error.message).slice(0, 1200), runtimeErrors: errors.slice(0, 3), pageState, passed: passes }));
+  process.exitCode = 1;
+} finally {
+  await browser?.close();
+}

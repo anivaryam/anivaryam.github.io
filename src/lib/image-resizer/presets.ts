@@ -1,3 +1,5 @@
+import { validateDimensions } from './resizer';
+
 export interface Placement {
   id: string;
   name: string;
@@ -26,22 +28,36 @@ export const DEFAULT_PRESETS: ClientPreset[] = [
   },
 ];
 
+// Generic size choices, not promises of compliance with any platform's changing rules.
+export const COMMON_PRESETS: Placement[] = [
+  { id: 'square', name: 'Square post / product image', width: 1080, height: 1080 },
+  { id: 'portrait', name: 'Portrait social post', width: 1080, height: 1350 },
+  { id: 'story', name: 'Vertical story / cover', width: 1080, height: 1920 },
+  { id: 'video', name: 'Video thumbnail (16:9)', width: 1280, height: 720 },
+  { id: 'social-card', name: 'Blog hero / link preview', width: 1200, height: 630 },
+  { id: 'profile', name: 'Profile picture', width: 400, height: 400 },
+];
+
 function isValidPresets(data: unknown): data is ClientPreset[] {
   return (
     Array.isArray(data) &&
     data.every(
       (c) =>
+        c !== null && typeof c === 'object' &&
         typeof c.id === 'string' &&
         typeof c.name === 'string' &&
         Array.isArray(c.placements) &&
         c.placements.every(
-          (p: unknown) =>
-            typeof (p as Placement).id === 'string' &&
-            typeof (p as Placement).name === 'string' &&
-            typeof (p as Placement).width === 'number' &&
-            (p as Placement).width > 0 &&
-            typeof (p as Placement).height === 'number' &&
-            (p as Placement).height > 0
+          (p: unknown) => {
+            if (p === null || typeof p !== 'object') return false;
+            const placement = p as Placement;
+            try {
+              validateDimensions(placement.width, placement.height);
+              return typeof placement.id === 'string' && typeof placement.name === 'string';
+            } catch {
+              return false;
+            }
+          }
         )
     )
   );
@@ -88,6 +104,7 @@ export function addPlacement(
   clientId: string,
   placement: Omit<Placement, 'id'>
 ): ClientPreset[] {
+  validateDimensions(placement.width, placement.height);
   const updated = presets.map((client) => {
     if (client.id !== clientId) return client;
     return {

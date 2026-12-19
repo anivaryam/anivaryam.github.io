@@ -76,6 +76,7 @@ export default function ImageCombinerPage() {
 
         <div className="max-w-5xl mx-auto">
           <ImageCombinerTool />
+          <p className="mt-5 text-sm text-muted-foreground">Preparing a collage for a specific post or upload limit? <Link className="text-primary underline underline-offset-4" to="/tools/image-resizer">Resize the downloaded collage</Link> with a crop preview and optional maximum KB size.</p>
         </div>
 
         <div className="mt-8">

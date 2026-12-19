@@ -84,6 +84,8 @@ const routes = [
   '/tools/text-diff',
   '/tools/csv-to-json',
   '/tools/image-tool',
+  '/tools/image-resizer',
+  '/tools/image-combiner',
   '/tools/random-universe-cipher',
   '/tools/listicle-template',
   '/tools/image-extractor',
