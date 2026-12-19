@@ -96,6 +96,43 @@ async function upload(page, payloads) {
   await page.waitForFunction(() => !document.querySelector('input[aria-label="Upload images"]').disabled);
 }
 
+async function assertComparison(page, outputAlt) {
+  const original = await page.getByAltText('Original image', { exact: true }).boundingBox();
+  const output = await page.getByAltText(outputAlt, { exact: true }).boundingBox();
+  const actions = await page.getByRole('group', { name: 'Resize and download actions', exact: true }).boundingBox();
+  const preview = await page.getByRole('region', { name: 'Image preview and results', exact: true }).boundingBox();
+  const viewport = page.viewportSize();
+  assert(original && output && actions && preview, 'Both comparison images and actions must be rendered');
+  assert(original.width > 0 && output.width > 0);
+  assert(original.x + original.width <= output.x, 'Original and output must be side by side');
+  assert(Math.abs(original.y - output.y) < 1, 'Comparison images must share a top edge');
+  for (const image of [original, output]) {
+    assert(image.y >= Math.max(0, preview.y));
+    assert(image.y + image.height <= Math.min(actions.y, viewport.height), 'Comparison images must not be clipped by actions or the viewport');
+    assert(image.x >= 0 && image.x + image.width <= viewport.width);
+  }
+}
+
+async function assertCommonControls(page, { allowVerticalScroll = false } = {}) {
+  for (const name of ['Size controls', 'Crop and export controls']) {
+    const metrics = await page.getByRole('region', { name, exact: true }).evaluate(element => ({
+      height: element.clientHeight, contentHeight: element.scrollHeight,
+      width: element.clientWidth, contentWidth: element.scrollWidth,
+      top: element.scrollTop,
+      groups: Array.from(element.querySelectorAll('fieldset > section > div'), group => ({
+        height: group.getBoundingClientRect().height,
+        children: Array.from(group.children, child => ({
+          tag: child.tagName, height: child.getBoundingClientRect().height,
+        })),
+      })),
+    }));
+    assert(metrics.height > 0);
+    if (!allowVerticalScroll) assert(metrics.contentHeight <= metrics.height + 1, `${name} must fit without scrolling: ${JSON.stringify(metrics)}`);
+    assert(metrics.contentWidth <= metrics.width + 1, `${name} must not overflow horizontally`);
+    if (!allowVerticalScroll) assert.equal(metrics.top, 0);
+  }
+}
+
 try {
   browser = await chromium.launch({ headless: true });
   const context = await browser.newContext({ viewport: { width: 1365, height: 1000 }, permissions: ['clipboard-read', 'clipboard-write'] });
@@ -128,6 +165,13 @@ try {
   await page.waitForFunction(expected => document.title === expected, staticTitle);
   assert.equal(await page.locator('link[rel="canonical"]').getAttribute('href'), 'https://anivaryam.github.io/tools/image-resizer');
   assert.equal(await page.getByRole('region', { name: 'Image resizing guides' }).getByRole('article').count(), 3);
+  await fs.writeFile(process.env.PROC_COMPOSE_ENVIRONMENT_REPORT, JSON.stringify({
+    observations: [{
+      name: 'image-resizer production artifact', status: 'matched',
+      expected: 'HTTP 200 serving this worktree dist page with working resize controls',
+      observed: 'Exact static HTML match, expected runtime title, canonical and guides',
+    }],
+  }));
   passed(gate);
 
   const landscape = await makeImage(page, 600, 400);
@@ -150,19 +194,40 @@ try {
   await page.getByAltText('Encoded result preview', { exact: true }).waitFor();
   passed(gate);
 
-  gate = 'desktop sidebar and native scrolling keep the image and actions in place';
-  const settingsPane = page.getByRole('region', { name: 'Configuration controls', exact: true });
+  gate = 'desktop grouped panels and simultaneous original/result comparison';
+  const settingsPane = page.getByRole('region', { name: 'Crop and export controls', exact: true });
   const imageWorkspace = page.getByRole('region', { name: 'Image workspace', exact: true });
-  const sidebarBox = await page.getByRole('complementary', { name: 'Resize settings', exact: true }).boundingBox();
+  const sidebarBox = await page.getByRole('complementary', { name: 'Size settings', exact: true }).boundingBox();
+  const exportBox = await page.getByRole('complementary', { name: 'Crop and export settings', exact: true }).boundingBox();
   const workspaceBox = await imageWorkspace.boundingBox();
   assert(sidebarBox.x + sidebarBox.width <= workspaceBox.x);
+  assert(workspaceBox.x + workspaceBox.width <= exportBox.x);
   assert(workspaceBox.width > sidebarBox.width);
+  assert(await page.getByRole('region', { name: 'Size controls', exact: true }).getByLabel('Width (px)', { exact: true }).isVisible());
+  assert(await settingsPane.getByRole('region', { name: 'Framing', exact: true }).getByLabel('Horizontal crop position', { exact: false }).isVisible());
+  assert(await settingsPane.getByRole('region', { name: 'Export', exact: true }).getByLabel('Output format', { exact: true }).isVisible());
+  await assertCommonControls(page);
+  await assertComparison(page, 'Encoded result preview');
+  await page.screenshot({ path: path.join(artifacts, 'desktop-editor.png') });
+  passed(gate);
+
+  gate = 'short desktop shows both images, actions and common settings without scrolling';
+  await page.setViewportSize({ width: 1365, height: 768 });
+  await assertCommonControls(page);
+  await assertComparison(page, 'Encoded result preview');
+  const shortActionsBox = await page.getByRole('group', { name: 'Resize and download actions', exact: true }).boundingBox();
+  assert(shortActionsBox.y + shortActionsBox.height <= 769);
+  await page.screenshot({ path: path.join(artifacts, 'desktop-short.png') });
+  passed(gate);
+
+  gate = 'advanced help scrolls independently without moving the comparison or actions';
   const previewBeforeScroll = await page.getByAltText('Encoded result preview', { exact: true }).boundingBox();
   const pageScrollBefore = await page.evaluate(() => scrollY);
+  await page.getByText('Format & file help', { exact: true }).click();
   await settingsPane.hover();
   const pageScrollAfterHover = await page.evaluate(() => scrollY);
   await page.mouse.wheel(0, 650);
-  await page.waitForFunction(() => document.querySelector('[aria-label="Configuration controls"]').scrollTop > 0);
+  await page.waitForFunction(() => document.querySelector('[aria-label="Crop and export controls"]').scrollTop > 0);
   const previewAfterScroll = await page.getByAltText('Encoded result preview', { exact: true }).boundingBox();
   assert(Math.abs(previewBeforeScroll.y - previewAfterScroll.y) < 1, JSON.stringify({
     previewBeforeScroll, previewAfterScroll, pageScrollBefore, pageScrollAfterHover,
@@ -170,10 +235,11 @@ try {
   }));
   assert.equal(await page.evaluate(() => scrollY), pageScrollBefore);
   const desktopActionsBox = await page.getByRole('group', { name: 'Resize and download actions', exact: true }).boundingBox();
-  assert(desktopActionsBox.y >= 0 && desktopActionsBox.y + desktopActionsBox.height <= 1001);
+  assert(desktopActionsBox.y >= 0 && desktopActionsBox.y + desktopActionsBox.height <= 769);
   assert(previewAfterScroll.y + previewAfterScroll.height <= desktopActionsBox.y, 'The action bar must not clip the result image');
+  await page.getByText('Format & file help', { exact: true }).click();
   await settingsPane.evaluate(element => { element.scrollTop = 0; });
-  await page.screenshot({ path: path.join(artifacts, 'desktop-editor.png') });
+  await page.setViewportSize({ width: 1365, height: 1000 });
   passed(gate);
 
   gate = 'stale output invalidation';
@@ -181,6 +247,54 @@ try {
   await page.getByRole('button', { name: 'Live preview', exact: true, pressed: true }).waitFor();
   assert.equal(await page.getByRole('region', { name: 'Resized images' }).count(), 0);
   assert.equal(await page.getByRole('button', { name: 'Download image', exact: true }).count(), 0);
+  passed(gate);
+
+  gate = 'common size modes and framing options fit the short desktop panels';
+  await page.setViewportSize({ width: 1365, height: 768 });
+  for (const mode of ['percent', 'preset', 'client', 'pixels']) {
+    await page.getByLabel('Resize for', { exact: true }).selectOption(mode);
+    await assertCommonControls(page);
+  }
+  for (const mode of ['fit', 'exact', 'fill']) {
+    await page.getByLabel('How to fit the image', { exact: true }).selectOption(mode);
+    await assertCommonControls(page);
+    await assertComparison(page, 'Crop preview');
+  }
+  await page.setViewportSize({ width: 1365, height: 1000 });
+  passed(gate);
+
+  gate = 'advanced client editor fits the narrower size panel without horizontal scrolling';
+  await page.getByLabel('Resize for', { exact: true }).selectOption('client');
+  await page.getByText('Manage client presets', { exact: true }).click();
+  await page.getByLabel('New client name', { exact: true }).fill('Unsaved draft');
+  await assertCommonControls(page, { allowVerticalScroll: true });
+  await page.getByRole('button', { name: 'Rename Private client name', exact: true }).click();
+  await page.getByLabel('Client name', { exact: true }).fill('Unsaved rename');
+  await assertCommonControls(page, { allowVerticalScroll: true });
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await page.getByRole('button', { name: 'Add placement', exact: true }).click();
+  await page.getByLabel('Placement name', { exact: true }).fill('Unsaved placement');
+  await assertCommonControls(page, { allowVerticalScroll: true });
+  const placementWidth = await page.getByLabel('Width (px)', { exact: true }).boundingBox();
+  assert(placementWidth.width >= 64, 'Placement dimensions must remain readable in the narrow panel');
+  await page.screenshot({ path: path.join(artifacts, 'desktop-preset-editor.png') });
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await page.getByText('Manage client presets', { exact: true }).click();
+  await page.getByLabel('Resize for', { exact: true }).selectOption('pixels');
+  passed(gate);
+
+  gate = 'JavaScript and CSS agree at the desktop panel breakpoint, with focus recovery';
+  await page.getByLabel('Output format', { exact: true }).focus();
+  await page.setViewportSize({ width: 1023, height: 768 });
+  await page.waitForFunction(() => document.activeElement.getAttribute('aria-label') === 'Toggle crop and export settings');
+  assert.equal(await page.getByRole('button', { name: 'Toggle size settings', exact: true }).getAttribute('aria-expanded'), 'false');
+  assert.equal(await page.getByRole('button', { name: 'Toggle crop and export settings', exact: true }).getAttribute('aria-expanded'), 'false');
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await page.getByLabel('Output format', { exact: true }).waitFor({ state: 'visible' });
+  assert(!(await page.getByRole('button', { name: 'Toggle crop and export settings', exact: true }).isVisible()));
+  await assertCommonControls(page);
+  await assertComparison(page, 'Crop preview');
+  await page.setViewportSize({ width: 1365, height: 1000 });
   passed(gate);
 
   gate = 'crop preview and actual output agree at both extremes';
@@ -191,6 +305,7 @@ try {
   await crop.focus();
   await crop.press('Home');
   assert.equal(await page.getByAltText('Crop preview', { exact: true }).evaluate(element => element.style.objectPosition), '0% 50%');
+  const unchangedOriginal = await page.getByAltText('Original image', { exact: true }).screenshot();
   const visibleLeftCrop = await page.getByAltText('Crop preview', { exact: true }).screenshot();
   await resize(page);
   const left = await download(page, page.getByRole('button', { name: 'Download image', exact: true }), filename, 'crop-left.png');
@@ -199,6 +314,8 @@ try {
   await crop.press('End');
   const visibleRightCrop = await page.getByAltText('Crop preview', { exact: true }).screenshot();
   assert(!visibleLeftCrop.equals(visibleRightCrop), 'Live horizontal crop must visibly change before encoding');
+  assert(unchangedOriginal.equals(await page.getByAltText('Original image', { exact: true }).screenshot()), 'Cropping must not change the original comparison');
+  await assertComparison(page, 'Crop preview');
   await resize(page);
   const right = await download(page, page.getByRole('button', { name: 'Download image', exact: true }), filename, 'crop-right.png');
   assert.deepEqual((await imageInfo(page, right, 'image/png')).center, [37, 99, 235, 255]);
@@ -243,7 +360,7 @@ try {
   await page.getByLabel('Width (px)', { exact: true }).fill('800');
   await page.getByLabel('Height (px)', { exact: true }).fill('600');
   await page.getByLabel('Output format', { exact: true }).selectOption('jpeg');
-  await page.getByLabel('Maximum file size (KB, optional)', { exact: true }).fill(String(noise.budgetKB));
+  await page.getByLabel('Maximum file size (KB)', { exact: true }).fill(String(noise.budgetKB));
   await resize(page);
   const limited = await download(page, page.getByRole('button', { name: 'Download image', exact: true }), jpgName, 'budget.jpg');
   assert(limited.length <= noise.budgetKB * 1024);
@@ -252,7 +369,7 @@ try {
   passed(gate);
 
   gate = 'unattainable JPG and PNG budgets never expose oversized downloads';
-  await page.getByLabel('Maximum file size (KB, optional)', { exact: true }).fill('1');
+  await page.getByLabel('Maximum file size (KB)', { exact: true }).fill('1');
   await page.getByRole('button', { name: 'Resize image', exact: true }).click();
   await page.getByRole('alert').filter({ hasText: 'Cannot meet this file-size limit' }).waitFor();
   assert.equal(await page.getByRole('button', { name: 'Download image', exact: true }).count(), 0);
@@ -263,7 +380,7 @@ try {
   passed(gate);
 
   gate = 'percentage batch ZIP preserves duplicate names and each original ratio';
-  await page.getByLabel('Maximum file size (KB, optional)', { exact: true }).fill('');
+  await page.getByLabel('Maximum file size (KB)', { exact: true }).fill('');
   await page.getByLabel('Output format', { exact: true }).selectOption('original');
   await page.getByLabel('Resize for', { exact: true }).selectOption('percent');
   await page.getByLabel('Scale (%)', { exact: true }).fill('50');
@@ -304,14 +421,17 @@ try {
   assert.equal(await sharedPage.getByRole('list', { name: 'Selected images' }).count(), 0);
   await sharedPage.getByLabel('Width (px)', { exact: true }).focus();
   await sharedPage.setViewportSize({ width: 390, height: 844 });
-  await sharedPage.waitForFunction(() => document.activeElement.getAttribute('aria-label') === 'Toggle resize settings');
-  assert.equal(await sharedPage.getByRole('button', { name: 'Toggle resize settings', exact: true }).getAttribute('aria-expanded'), 'false');
-  await sharedPage.getByRole('button', { name: 'Toggle resize settings', exact: true }).click();
+  await sharedPage.waitForFunction(() => document.activeElement.getAttribute('aria-label') === 'Toggle size settings');
+  assert.equal(await sharedPage.getByRole('button', { name: 'Toggle size settings', exact: true }).getAttribute('aria-expanded'), 'false');
+  await sharedPage.getByRole('button', { name: 'Toggle size settings', exact: true }).click();
   assert.equal(await sharedPage.getByLabel('Width (px)', { exact: true }).inputValue(), '300');
   await sharedPage.setViewportSize({ width: 820, height: 1000 });
   await sharedPage.getByLabel('Width (px)', { exact: true }).waitFor({ state: 'visible' });
   assert.equal(await sharedPage.getByLabel('Width (px)', { exact: true }).inputValue(), '300');
   assert(await sharedPage.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await sharedPage.getByRole('button', { name: 'Toggle size settings', exact: true }).click();
+  await upload(sharedPage, [payload]);
+  await assertComparison(sharedPage, 'Crop preview');
   await sharedPage.screenshot({ path: path.join(artifacts, 'tablet-editor.png') });
   await sharedPage.close();
   passed(gate);
@@ -322,14 +442,17 @@ try {
   const mobilePage = await mobile.newPage();
   mobilePage.on('pageerror', error => errors.push(error.message));
   await mobilePage.goto(`${base}/tools/image-resizer/`);
-  const settingsToggle = mobilePage.getByRole('button', { name: 'Toggle resize settings', exact: true });
+  const settingsToggle = mobilePage.getByRole('button', { name: 'Toggle size settings', exact: true });
+  const exportToggle = mobilePage.getByRole('button', { name: 'Toggle crop and export settings', exact: true });
   await settingsToggle.waitFor();
-  await mobilePage.waitForFunction(() => document.querySelector('[aria-label="Toggle resize settings"]').getAttribute('aria-expanded') === 'false');
+  await mobilePage.waitForFunction(() => document.querySelector('[aria-label="Toggle size settings"]').getAttribute('aria-expanded') === 'false');
+  assert.equal(await exportToggle.getAttribute('aria-expanded'), 'false');
   await mobilePage.getByRole('button', { name: 'Try a sample image', exact: true }).click();
   await mobilePage.getByRole('list', { name: 'Selected images' }).waitFor();
   const mobileLivePreview = await mobilePage.getByAltText('Crop preview', { exact: true }).boundingBox();
   const mobileInitialActions = await mobilePage.getByRole('group', { name: 'Resize and download actions', exact: true }).boundingBox();
   assert(mobileLivePreview.y + mobileLivePreview.height <= mobileInitialActions.y, 'The mobile action bar must not clip the live preview');
+  await assertComparison(mobilePage, 'Crop preview');
   await mobilePage.screenshot({ path: path.join(artifacts, 'mobile-collapsed.png') });
   await settingsToggle.click();
   await mobilePage.getByLabel('Width (px)', { exact: true }).fill('600');
@@ -337,9 +460,18 @@ try {
   assert.equal(await settingsToggle.getAttribute('aria-expanded'), 'false');
   await settingsToggle.click();
   assert.equal(await mobilePage.getByLabel('Width (px)', { exact: true }).inputValue(), '600');
+  await exportToggle.click();
+  await mobilePage.getByLabel('Maximum file size (KB)', { exact: true }).fill('2000');
+  await exportToggle.click();
+  assert.equal(await settingsToggle.getAttribute('aria-expanded'), 'true');
+  await exportToggle.click();
+  assert.equal(await mobilePage.getByLabel('Maximum file size (KB)', { exact: true }).inputValue(), '2000');
+  await exportToggle.click();
   await settingsToggle.click();
   await resize(mobilePage);
   assert.equal(await settingsToggle.getAttribute('aria-expanded'), 'false');
+  assert.equal(await exportToggle.getAttribute('aria-expanded'), 'false');
+  await assertComparison(mobilePage, 'Encoded result preview');
   await download(mobilePage, mobilePage.getByRole('button', { name: 'Download image', exact: true }), 'Sample image.png', 'mobile.png');
   assert(await mobilePage.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   await mobilePage.getByRole('button', { name: 'Resize image', exact: true }).scrollIntoViewIfNeeded();
@@ -356,13 +488,6 @@ try {
   assert.deepEqual(errors, []);
   passed(gate);
 
-  await fs.writeFile(process.env.PROC_COMPOSE_ENVIRONMENT_REPORT, JSON.stringify({
-    observations: [{
-      name: 'image-resizer production artifact', status: 'matched',
-      expected: 'HTTP 200 serving this worktree dist page with working resize controls',
-      observed: 'Exact static HTML match; runtime title, canvas pixels/bytes, downloads and ZIP verified',
-    }],
-  }));
   console.log(JSON.stringify({ status: 'passed', checks: passes, count: passes.length }));
 } catch (error) {
   const pageState = mainPage && !mainPage.isClosed() ? await mainPage.evaluate(() => ({

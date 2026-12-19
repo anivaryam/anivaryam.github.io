@@ -1,13 +1,14 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ImageResizerWorkspace } from './ImageResizerWorkspace';
 import { getImageDimensions, resizeImage } from '@/lib/image-resizer/resizer';
 import { createSettingsLink, DEFAULT_SETTINGS } from '@/lib/image-resizer/workflow';
+import { useIsMobile } from '@/hooks/use-mobile';
 
 const { toast, copy, viewport } = vi.hoisted(() => ({ toast: vi.fn(), copy: vi.fn(), viewport: { mobile: false } }));
 vi.mock('@/hooks/use-toast', () => ({ toast }));
 vi.mock('@/hooks/useCopyToClipboard', () => ({ useCopyToClipboard: () => ({ copy, copied: false }) }));
-vi.mock('@/hooks/use-mobile', () => ({ useIsMobile: () => viewport.mobile }));
+vi.mock('@/hooks/use-mobile', () => ({ useIsMobile: vi.fn(() => viewport.mobile) }));
 vi.mock('@/lib/image-resizer/resizer', async importOriginal => ({
   ...await importOriginal<typeof import('@/lib/image-resizer/resizer')>(),
   getImageDimensions: vi.fn(),
@@ -49,14 +50,22 @@ async function resize() {
 }
 
 describe('ImageResizerWorkspace', () => {
-  it('keeps one configuration panel separate from the image workspace', () => {
+  it('groups size and presets separately from framing and export, outside the image workspace', () => {
     render(<ImageResizerWorkspace />);
-    const settings = screen.getByRole('complementary', { name: 'Resize settings' });
+    const size = screen.getByRole('complementary', { name: 'Size settings' });
+    const cropAndExport = screen.getByRole('complementary', { name: 'Crop and export settings' });
     const workspace = screen.getByRole('region', { name: 'Image workspace' });
-    expect(settings.contains(screen.getByLabelText('Width (px)'))).toBe(true);
+    expect(size.contains(screen.getByLabelText('Width (px)'))).toBe(true);
+    expect(size.contains(screen.getByLabelText('Resize for'))).toBe(true);
+    expect(cropAndExport.contains(screen.getByLabelText('Output format'))).toBe(true);
+    expect(within(cropAndExport).getByRole('region', { name: 'Framing' }).contains(screen.getByLabelText('How to fit the image'))).toBe(true);
+    expect(within(cropAndExport).getByRole('region', { name: 'Export' }).contains(screen.getByLabelText('Maximum file size (KB)'))).toBe(true);
     expect(workspace.contains(screen.getByRole('button', { name: 'Choose images' }))).toBe(true);
     expect(workspace.contains(screen.getByRole('group', { name: 'Resize and download actions' }))).toBe(true);
+    expect(workspace.contains(size)).toBe(false);
+    expect(workspace.contains(cropAndExport)).toBe(false);
     expect(screen.getAllByLabelText('Width (px)')).toHaveLength(1);
+    expect(useIsMobile).toHaveBeenCalledWith(1024);
   });
   it('offers custom sizes immediately and downloads the exact original Unicode filename', async () => {
     render(<ImageResizerWorkspace />);
@@ -96,21 +105,38 @@ describe('ImageResizerWorkspace', () => {
     expect(screen.queryByRole('button', { name: 'Download image' })).toBeNull();
   });
 
-  it('lets the image view switch and foregrounds the completed result', async () => {
+  it('keeps the original visible beside live framing and the completed result', async () => {
     render(<ImageResizerWorkspace />);
     await upload();
+    const original = screen.getByAltText('Original image');
+    const source = original.getAttribute('src');
+    expect(screen.getByRole('region', { name: 'Original comparison' }).contains(original)).toBe(true);
     expect(screen.getByRole('button', { name: 'Live preview', pressed: true })).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Original', pressed: false }));
-    expect(screen.getByAltText('Original image')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Live preview', pressed: false }));
-    expect(screen.getByAltText('Crop preview')).toBeTruthy();
+    expect(screen.getByRole('region', { name: 'Output comparison' }).contains(screen.getByAltText('Crop preview'))).toBe(true);
     await resize();
     expect(screen.getByRole('button', { name: 'Result', pressed: true })).toBeTruthy();
+    expect(screen.getByAltText('Encoded result preview')).toBeTruthy();
+    expect(screen.getByAltText('Original image')).toBe(original);
+    fireEvent.click(screen.getByRole('button', { name: 'Live preview', pressed: false }));
+    expect(screen.getByAltText('Crop preview')).toBeTruthy();
+    expect(screen.getByAltText('Original image').getAttribute('src')).toBe(source);
+    fireEvent.click(screen.getByRole('button', { name: 'Result', pressed: false }));
     expect(screen.getByAltText('Encoded result preview')).toBeTruthy();
     fireEvent.change(screen.getByLabelText('Width (px)'), { target: { value: '200' } });
     expect(screen.getByRole('button', { name: 'Live preview', pressed: true })).toBeTruthy();
     expect((screen.getByRole('button', { name: 'Result' }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByAltText('Crop preview')).toBeTruthy();
+    expect(screen.getByAltText('Original image').getAttribute('src')).toBe(source);
+  });
+
+  it('keeps the original visible when invalid settings cannot produce a live preview', async () => {
+    render(<ImageResizerWorkspace />);
+    await upload();
+    fireEvent.change(screen.getByLabelText('Width (px)'), { target: { value: '' } });
+    expect(screen.getByAltText('Original image')).toBeTruthy();
+    expect(screen.queryByAltText('Crop preview')).toBeNull();
+    expect(screen.getByText('Enter valid settings to see the preview.')).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Resize image' }) as HTMLButtonElement).disabled).toBe(true);
   });
 
   it('disables ineffective crop sliders rather than suggesting a missing preview', async () => {
@@ -118,7 +144,7 @@ describe('ImageResizerWorkspace', () => {
     await upload();
     expect((screen.getByLabelText('Horizontal crop position (50%)') as HTMLInputElement).disabled).toBe(true);
     expect((screen.getByLabelText('Vertical crop position (50%)') as HTMLInputElement).disabled).toBe(true);
-    expect(screen.getByText(/No crop is needed at this aspect ratio/)).toBeTruthy();
+    expect(screen.getByText('Same ratio: no crop to move.')).toBeTruthy();
     fireEvent.change(screen.getByLabelText('Resize for'), { target: { value: 'preset' } });
     fireEvent.change(screen.getByLabelText('Popular size'), { target: { value: 'profile' } });
     expect((screen.getByLabelText('Horizontal crop position (50%)') as HTMLInputElement).disabled).toBe(false);
@@ -135,9 +161,17 @@ describe('ImageResizerWorkspace', () => {
   it('collapses mobile settings without discarding configuration or preset drafts', async () => {
     viewport.mobile = true;
     render(<ImageResizerWorkspace />);
-    const toggle = screen.getByRole('button', { name: 'Toggle resize settings' });
+    const toggle = screen.getByRole('button', { name: 'Toggle size settings' });
+    const exportToggle = screen.getByRole('button', { name: 'Toggle crop and export settings' });
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(exportToggle.getAttribute('aria-expanded')).toBe('false');
     fireEvent.click(toggle);
+    fireEvent.click(exportToggle);
+    fireEvent.change(screen.getByLabelText('Output format'), { target: { value: 'jpeg' } });
+    fireEvent.change(screen.getByLabelText('Maximum file size (KB)'), { target: { value: '200' } });
+    fireEvent.click(exportToggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(screen.queryByRole('region', { name: 'Crop and export controls' })).toBeNull();
     fireEvent.change(screen.getByLabelText('Width (px)'), { target: { value: '640' } });
     fireEvent.change(screen.getByLabelText('Resize for'), { target: { value: 'client' } });
     fireEvent.click(screen.getByText('Manage client presets'));
@@ -148,19 +182,28 @@ describe('ImageResizerWorkspace', () => {
     expect((screen.getByLabelText('New client name') as HTMLInputElement).value).toBe('Unsaved draft');
     fireEvent.change(screen.getByLabelText('Resize for'), { target: { value: 'pixels' } });
     expect((screen.getByLabelText('Width (px)') as HTMLInputElement).value).toBe('640');
+    fireEvent.click(exportToggle);
+    expect((screen.getByLabelText('Output format') as HTMLSelectElement).value).toBe('jpeg');
+    expect((screen.getByLabelText('Maximum file size (KB)') as HTMLInputElement).value).toBe('200');
   });
 
-  it('preserves fields and restores focus when moving from desktop to collapsed mobile settings', () => {
+  it.each([
+    ['Width (px)', '640', 'Toggle size settings'],
+    ['Maximum file size (KB)', '200', 'Toggle crop and export settings'],
+  ])('preserves %s and restores focus to its own collapsed panel at narrow widths', (label, value, toggle) => {
     const editor = render(<ImageResizerWorkspace />);
-    const width = screen.getByLabelText('Width (px)') as HTMLInputElement;
-    fireEvent.change(width, { target: { value: '640' } });
-    width.focus();
+    const field = screen.getByLabelText(label) as HTMLInputElement;
+    fireEvent.change(field, { target: { value } });
+    field.focus();
     viewport.mobile = true;
     editor.rerender(<ImageResizerWorkspace />);
-    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Toggle resize settings' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Toggle resize settings' }));
-    expect((screen.getByLabelText('Width (px)') as HTMLInputElement).value).toBe('640');
-    expect(screen.getAllByLabelText('Width (px)')).toHaveLength(1);
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: toggle }));
+    fireEvent.click(screen.getByRole('button', { name: toggle }));
+    expect((screen.getByLabelText(label) as HTMLInputElement).value).toBe(value);
+    expect(screen.getAllByLabelText(label)).toHaveLength(1);
+    viewport.mobile = false;
+    editor.rerender(<ImageResizerWorkspace />);
+    expect((screen.getByLabelText(label) as HTMLInputElement).value).toBe(value);
   });
 
   it('does not publish an asynchronous result after cancellation', async () => {
@@ -255,5 +298,31 @@ describe('ImageResizerWorkspace', () => {
     const created = vi.mocked(URL.createObjectURL).mock.results.map(result => result.value);
     view.unmount();
     expect(vi.mocked(URL.revokeObjectURL).mock.calls.map(call => call[0]).sort()).toEqual(created.sort());
+  });
+});
+
+describe('responsive settings breakpoint', () => {
+  it.each([undefined, 1024])('keeps the default mobile contract and supports the editor breakpoint %s', async breakpoint => {
+    const { useIsMobile: useActualIsMobile } = await vi.importActual<typeof import('@/hooks/use-mobile')>('@/hooks/use-mobile');
+    const change = new Map<string, () => void>();
+    const remove = vi.fn();
+    const matchMedia = vi.fn((query: string) => ({
+      addEventListener: (_type: string, listener: () => void) => change.set(query, listener),
+      removeEventListener: remove,
+    }));
+    vi.stubGlobal('matchMedia', matchMedia);
+    vi.stubGlobal('innerWidth', 820);
+    const hook = renderHook(() => useActualIsMobile(breakpoint));
+    expect(hook.result.current).toBe(breakpoint === 1024);
+    const query = `(max-width: ${(breakpoint ?? 768) - 1}px)`;
+    expect(matchMedia).toHaveBeenCalledWith(query);
+    vi.stubGlobal('innerWidth', breakpoint ?? 768);
+    act(() => change.get(query)!());
+    expect(hook.result.current).toBe(false);
+    vi.stubGlobal('innerWidth', (breakpoint ?? 768) - 1);
+    act(() => change.get(query)!());
+    expect(hook.result.current).toBe(true);
+    hook.unmount();
+    expect(remove).toHaveBeenCalledWith('change', change.get(query));
   });
 });

@@ -32,7 +32,7 @@ export function ClientPresets({ presets, onChange, onSelect }: {
   }
 
   return (
-    <details className="rounded-lg border p-4">
+    <details className="min-w-0 rounded-lg border p-3">
       <summary className="cursor-pointer font-medium">Manage client presets</summary>
       <p className="mt-3 text-sm text-muted-foreground">Saved only in this browser. Each client can have several image sizes.</p>
       <div className="mt-4 space-y-4">
@@ -41,7 +41,7 @@ export function ClientPresets({ presets, onChange, onSelect }: {
             <div className="flex flex-wrap items-center gap-2">
               {editing === client.id ? (
                 <>
-                  <Input aria-label="Client name" className="w-48" value={editName} onChange={e => setEditName(e.target.value)} />
+                  <Input aria-label="Client name" className="min-w-0 max-w-full" value={editName} onChange={e => setEditName(e.target.value)} />
                   <Button size="sm" disabled={!editName.trim()} onClick={() => save(
                     () => updateClientName(presets, client.id, editName.trim()),
                     () => setEditing(''),
@@ -50,20 +50,20 @@ export function ClientPresets({ presets, onChange, onSelect }: {
                 </>
               ) : (
                 <>
-                  <span className="mr-auto font-medium break-all">{client.name}</span>
+                  <span className="w-full font-medium break-all">{client.name}</span>
                   <Button size="sm" variant="outline" aria-label={`Rename ${client.name}`} onClick={() => { setEditing(client.id); setEditName(client.name); }}>Rename</Button>
                   <Button size="sm" variant="ghost" aria-label={`Delete ${client.name}`} onClick={() => save(() => deleteClient(presets, client.id))}>Delete</Button>
                 </>
               )}
             </div>
             {client.placements.map(placement => (
-              <div className="flex items-center gap-2 text-sm" key={placement.id}>
-                <span className="mr-auto break-all">{placement.name} · {placement.width} × {placement.height}</span>
+              <div className="flex flex-wrap items-center gap-2 text-sm" key={placement.id}>
+                <span className="min-w-0 mr-auto break-all">{placement.name} · {placement.width} × {placement.height}</span>
                 <Button size="sm" variant="ghost" aria-label={`Delete placement ${placement.name}`} onClick={() => save(() => deletePlacement(presets, client.id, placement.id))}>Remove</Button>
               </div>
             ))}
             {adding === client.id ? (
-              <form className="grid gap-3 sm:grid-cols-3" onSubmit={event => {
+              <form className="grid min-w-0 gap-3" onSubmit={event => {
                 event.preventDefault();
                 save(() => addPlacement(presets, client.id, { name: name.trim(), width: Number(width), height: Number(height) }), next => {
                   onSelect(client.id, next.find(item => item.id === client.id)?.placements.at(-1)?.id);
@@ -79,7 +79,7 @@ export function ClientPresets({ presets, onChange, onSelect }: {
             ) : <Button size="sm" variant="outline" onClick={() => { setAdding(client.id); setName(''); setWidth(''); setHeight(''); }}>Add placement</Button>}
           </div>
         ))}
-        <form className="flex flex-wrap items-end gap-2" onSubmit={event => {
+        <form className="grid min-w-0 gap-2" onSubmit={event => {
           event.preventDefault();
           save(() => addClient(presets, clientName.trim()), next => {
             onSelect(next[next.length - 1].id);
