@@ -9,13 +9,85 @@ describe("formatImageName", () => {
   });
 
   it("sanitizes alt text to be filename-safe with extension appended", () => {
-    expect(formatImageName("x", "my photo /test 1", 5)).toBe("my photo _test 1.png");
+    expect(formatImageName("x", "my photo /test 1", 5)).toBe("my photo test 1.png");
   });
 
   it("preserves spaces in the alt text when forming the filename", () => {
     expect(formatImageName("x", "A red circle", 0)).toBe("A red circle.png");
     expect(formatImageName("x", "Hero banner footer", 0)).toBe("Hero banner footer.png");
   });
+
+  it.each([
+    ["curly punctuation", "plant’ product somthing — delicious"],
+    ["accented letters", "crème délicieux"],
+    ["non-Latin text", "植物 продукты مرحبا"],
+    ["emoji joiners and variation selectors", "👩‍🌾 plants ☀️"],
+    ["script non-joiners", "می\u200cخواهم"],
+    ["intentional underscores", "_plant__product_"],
+    ["ordinary punctuation", "plants (fresh), 100% + delicious!"],
+    ["non-reserved CON prefix", "CON photo"],
+    ["non-reserved COM number", "COM10"],
+    ["non-reserved LPT number", "LPT0"],
+    ["non-reserved AUX prefix", "AUXiliary"],
+  ])("preserves %s", (_label, alt) => {
+    expect(formatImageName("x", alt, 0)).toBe(`${alt}.png`);
+  });
+
+  it("normalizes decomposed accents without replacing letters", () => {
+    expect(formatImageName("x", "cre\u0300me de\u0301licieux", 0)).toBe("crème délicieux.png");
+  });
+
+  it.each(["\u00ad", "\u200b", "\u2060", "\ufeff"])(
+    "removes copied invisible formatting %j without adding underscores",
+    (formatting) => {
+      expect(formatImageName("x", `plant${formatting} product somthing ${formatting} delicious`, 0)).toBe(
+        "plant product somthing delicious.png",
+      );
+    },
+  );
+
+  it("removes invisible bidirectional formatting without changing the text", () => {
+    const alt = "\u200e\u202aplant\u202c \u2066product\u2069\u200f";
+    expect(formatImageName("x", alt, 0)).toBe("plant product.png");
+  });
+
+  it.each(Array.from('<>:"/\\|?*'))("replaces forbidden filename character %j with a space", (character) => {
+    expect(formatImageName("x", `plant${character}product`, 0)).toBe("plant product.png");
+  });
+
+  it("replaces every C0 and C1 control character without adding underscores", () => {
+    for (let code = 0; code <= 0x9f; code++) {
+      if (code > 0x1f && code < 0x7f) continue;
+      expect(formatImageName("x", `plant${String.fromCharCode(code)}product`, 0)).toBe("plant product.png");
+    }
+  });
+
+  it.each([
+    ["  plant \t product\n delicious  ", "plant product delicious.png"],
+    ["plant\u00a0\u202fproduct\u2028delicious", "plant product delicious.png"],
+    [" plant product . .  ", "plant product.png"],
+    [".plant product", ".plant product.png"],
+    ["plant.v2", "plant.v2.png"],
+  ])("normalizes whitespace and unsafe endings in %j", (alt, expected) => {
+    expect(formatImageName("x", alt, 0)).toBe(expected);
+  });
+
+  it.each([" ", "\u200b\u2060\ufeff", '<>:"/\\|?*', ".", "..", " . . "])(
+    "uses the fallback when %j has no usable filename",
+    (alt) => {
+      expect(formatImageName("x", alt, 3)).toBe("image-4.png");
+    },
+  );
+
+  it.each([
+    "CON", "con.photo", "CON .photo", "CON.._", "C\u200bON .photo",
+    "PRN", "AUX", "NUL", "COM1", "LPT9", "COM¹", "LPT²", "CONIN$", "CONOUT$",
+  ])(
+    "uses the fallback for Windows-reserved filename %j",
+    (alt) => {
+      expect(formatImageName("x", alt, 3)).toBe("image-4.png");
+    },
+  );
 
   it("falls back to image-N with extension when alt is empty", () => {
     expect(formatImageName("x", "", 3)).toBe("image-4.png");
@@ -29,6 +101,15 @@ describe("formatImageName", () => {
   it("returns .png for URLs ending in .png", () => {
     const name = formatImageName("https://example.com/x.png", "", 0);
     expect(name).toMatch(/\.png$/);
+  });
+
+  it.each([
+    ["data:image/jpeg;base64,X", "jpg"],
+    ["https://example.com/photo.webp?download=1", "webp"],
+    ["https://example.com/photo.jpeg", "jpg"],
+    ["blob:https://example.com/photo", "png"],
+  ])("preserves extension inference while cleaning names for %s", (src, extension) => {
+    expect(formatImageName(src, "crème\u200b / photo", 0)).toBe(`crème photo.${extension}`);
   });
 });
 
@@ -46,6 +127,17 @@ describe("extractImages", () => {
     expect(result[0]!.alt).toBe("red-dot");
     expect(result[0]!.blob).toBeInstanceOf(Blob);
     expect(result[0]!.blob!.size).toBeGreaterThan(0);
+  });
+
+  it.each([
+    '<img src="data:image/png;base64,AA==" alt="plant&#8203; product &mdash; délicieux">',
+    '<p>Alt text: plant&shy; product &mdash; délicieux<img src="data:image/png;base64,AA=="></p>',
+  ])("cleans filenames from HTML attributes and surrounding alt text: %s", async (html) => {
+    const result = await extractImages(html);
+    expect(result).toHaveLength(1);
+    expect(result[0]!.alt).toContain("product — délicieux");
+    expect(result[0]!.filename).toBe("plant product — délicieux.png");
+    expect(result[0]!.blob).toBeInstanceOf(Blob);
   });
 
   it("sets fetchError for malformed src", async () => {

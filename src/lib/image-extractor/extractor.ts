@@ -51,11 +51,18 @@ function inferExtension(src: string): string {
 }
 
 export function formatImageName(src: string, alt: string, index: number): string {
-  let base = (alt || "").trim();
-  if (!base) base = `image-${index + 1}`;
-  base = base.replace(/[^a-zA-Z0-9_\-.\s]/g, "_").replace(/_+/g, "_");
-  base = base.replace(/^_+|_+$/g, "");
-  if (!base) base = `image-${index + 1}`;
+  let base = (alt || "")
+    .normalize("NFC")
+    // Remove copied layout hints, but keep ZWJ/ZWNJ used by emoji and scripts.
+    .replace(/[\u00ad\u200b\u200e\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]/g, "")
+    .replace(/[\p{Cc}<>:"/\\|?*]/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/[. ]+$/g, "");
+  // Windows device names stay reserved even when an image extension is appended.
+  if (!base || /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³]|conin\$|conout\$)(?: *\.|$)/i.test(base)) {
+    base = `image-${index + 1}`;
+  }
   const ext = inferExtension(src);
   return `${base}.${ext}`;
 }

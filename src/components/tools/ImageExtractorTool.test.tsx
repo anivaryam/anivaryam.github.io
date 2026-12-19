@@ -81,6 +81,36 @@ describe("ImageExtractorTool", () => {
     expect(screen.getByText("2 images ·", { exact: false })).toBeTruthy();
   });
 
+  it.each(["attribute", "context"] as const)(
+    "downloads the cleaned Unicode filename from %s alt text without extra underscores",
+    async (source) => {
+      render(<ImageExtractorTool />);
+      const alt = "plant\u200b product — délicieux";
+      const image = `<img src="data:image/png;base64,iVBORw0KGgo=" alt="${source === "attribute" ? alt : ""}">`;
+      paste("text/html", source === "attribute" ? image : `<p>Alt text: ${alt}${image}</p>`);
+
+      const filename = "plant product — délicieux.png";
+      expect(await screen.findByText(filename)).toBeTruthy();
+      let downloadedName: string | undefined;
+      const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+        expect(this.isConnected).toBe(true);
+        downloadedName = this.download;
+      });
+
+      vi.useFakeTimers();
+      try {
+        fireEvent.click(screen.getByTitle("Download original"));
+        expect(click).toHaveBeenCalledOnce();
+        expect(downloadedName).toBe(filename);
+        expect(document.querySelector("a[download]")).toBeNull();
+        vi.runOnlyPendingTimers();
+      } finally {
+        vi.useRealTimers();
+        click.mockRestore();
+      }
+    },
+  );
+
   it("keeps blob: image sources from the zip loader when the editor is re-read", async () => {
     const fetchImage = vi.fn(async () => new Response(new ArrayBuffer(4)));
     vi.stubGlobal("fetch", fetchImage);
