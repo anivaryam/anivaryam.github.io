@@ -1,7 +1,7 @@
 import { Layout } from "@/components/layout/Layout";
 import { SEO } from "@/components/SEO";
 import { ImageResizerTool } from "@/components/tools/ImageResizerTool";
-import { ImageDown, Home } from "lucide-react";
+import { Home } from "lucide-react";
 import { Link } from "react-router-dom";
 import guides from "@/data/imageResizerGuides.json";
 import {
@@ -35,8 +35,8 @@ export default function ImageResizerPage() {
           },
         }}
       />
-      <div className="container mx-auto px-4 py-12">
-        <Breadcrumb className="mb-8">
+      <div className="container mx-auto px-4 py-6">
+        <Breadcrumb className="mb-4">
           <BreadcrumbList>
             <BreadcrumbItem>
               <BreadcrumbLink asChild>
@@ -59,22 +59,18 @@ export default function ImageResizerPage() {
           </BreadcrumbList>
         </Breadcrumb>
 
-        <div className="text-center mb-8">
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-accent/10 text-accent-foreground text-sm font-mono mb-4">
-            <ImageDown className="h-4 w-4" />
-            Online Tools
-          </div>
-          <h1 className="text-3xl lg:text-4xl font-bold mb-4">
+        <div className="mb-5">
+          <h1 className="text-2xl lg:text-3xl font-bold mb-2">
              Free Online Image Resizer
           </h1>
-          <p className="text-muted-foreground max-w-xl mx-auto text-sm">
+          <p className="text-muted-foreground max-w-3xl text-sm">
              Resize a photo in seconds, prepare social posts, or export every size for a client. Your images stay on your device. Free, with no signup or watermarks.
           </p>
         </div>
 
-        <div className="max-w-4xl mx-auto">
+        <div className="max-w-7xl mx-auto">
           <ImageResizerTool />
-          <section aria-label="Image resizing guides" className="mt-12 space-y-6">
+          <section aria-label="Image resizing guides" className="mx-auto mt-12 max-w-4xl space-y-6">
             <h2 className="text-2xl font-semibold">Get the right image, faster</h2>
             <p className="text-muted-foreground text-sm">Choose an image or try the built-in sample, pick your size, check the crop preview, and resize. Download the result with its original filename.</p>
             {guides.map(guide => (
@@ -84,7 +80,7 @@ export default function ImageResizerPage() {
               </article>
             ))}
           </section>
-          <nav aria-label="Related image tools" className="mt-10 space-y-3 rounded-lg border p-5">
+          <nav aria-label="Related image tools" className="mx-auto mt-10 max-w-4xl space-y-3 rounded-lg border p-5">
             <h2 className="text-lg font-semibold">Keep your image workflow moving</h2>
             <p className="text-sm text-muted-foreground">Extract pictures from a document, resize them here, or combine them into a single layout. Each tool processes images locally; choose the downloaded file in the next tool.</p>
             <div className="flex flex-wrap gap-4 text-sm">

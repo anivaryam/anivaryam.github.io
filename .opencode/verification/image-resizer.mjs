@@ -74,10 +74,11 @@ async function makeImage(page, width, height, kind = 'color') {
       }
       context.putImageData(pixels, 0, 0);
     } else if (kind !== 'transparent') {
+      const vertical = kind === 'vertical';
       context.fillStyle = '#ef4444';
-      context.fillRect(0, 0, width / 2, height);
+      context.fillRect(0, 0, vertical ? width : width / 2, vertical ? height / 2 : height);
       context.fillStyle = '#2563eb';
-      context.fillRect(width / 2, 0, width / 2, height);
+      context.fillRect(vertical ? 0 : width / 2, vertical ? height / 2 : 0, vertical ? width : width / 2, vertical ? height / 2 : height);
     }
     const encode = quality => new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', quality));
     const minimum = await encode(0.1);
@@ -133,6 +134,8 @@ try {
   const payload = { name: filename, mimeType: 'image/png', buffer: Buffer.from(landscape.png, 'base64') };
   gate = 'quick resize, keyboard navigation, and exact uploaded filename';
   await upload(page, [payload]);
+  assert(await page.getByLabel('Horizontal crop position', { exact: false }).isDisabled());
+  assert(await page.getByLabel('Vertical crop position', { exact: false }).isDisabled());
   assert.equal(await page.getByLabel('Width (px)', { exact: true }).inputValue(), '600');
   await page.getByLabel('Width (px)', { exact: true }).focus();
   await page.keyboard.press('Tab');
@@ -143,10 +146,39 @@ try {
   const original = await download(page, page.getByRole('button', { name: 'Download image', exact: true }), filename, 'quick.png');
   const quickInfo = await imageInfo(page, original, 'image/png');
   assert.deepEqual([quickInfo.width, quickInfo.height], [300, 200]);
+  await page.getByRole('button', { name: 'Result', exact: true, pressed: true }).waitFor();
+  await page.getByAltText('Encoded result preview', { exact: true }).waitFor();
+  passed(gate);
+
+  gate = 'desktop sidebar and native scrolling keep the image and actions in place';
+  const settingsPane = page.getByRole('region', { name: 'Configuration controls', exact: true });
+  const imageWorkspace = page.getByRole('region', { name: 'Image workspace', exact: true });
+  const sidebarBox = await page.getByRole('complementary', { name: 'Resize settings', exact: true }).boundingBox();
+  const workspaceBox = await imageWorkspace.boundingBox();
+  assert(sidebarBox.x + sidebarBox.width <= workspaceBox.x);
+  assert(workspaceBox.width > sidebarBox.width);
+  const previewBeforeScroll = await page.getByAltText('Encoded result preview', { exact: true }).boundingBox();
+  const pageScrollBefore = await page.evaluate(() => scrollY);
+  await settingsPane.hover();
+  const pageScrollAfterHover = await page.evaluate(() => scrollY);
+  await page.mouse.wheel(0, 650);
+  await page.waitForFunction(() => document.querySelector('[aria-label="Configuration controls"]').scrollTop > 0);
+  const previewAfterScroll = await page.getByAltText('Encoded result preview', { exact: true }).boundingBox();
+  assert(Math.abs(previewBeforeScroll.y - previewAfterScroll.y) < 1, JSON.stringify({
+    previewBeforeScroll, previewAfterScroll, pageScrollBefore, pageScrollAfterHover,
+    pageScrollAfterWheel: await page.evaluate(() => scrollY), sidebarBox, workspaceBox,
+  }));
+  assert.equal(await page.evaluate(() => scrollY), pageScrollBefore);
+  const desktopActionsBox = await page.getByRole('group', { name: 'Resize and download actions', exact: true }).boundingBox();
+  assert(desktopActionsBox.y >= 0 && desktopActionsBox.y + desktopActionsBox.height <= 1001);
+  assert(previewAfterScroll.y + previewAfterScroll.height <= desktopActionsBox.y, 'The action bar must not clip the result image');
+  await settingsPane.evaluate(element => { element.scrollTop = 0; });
+  await page.screenshot({ path: path.join(artifacts, 'desktop-editor.png') });
   passed(gate);
 
   gate = 'stale output invalidation';
   await page.getByLabel('Width (px)', { exact: true }).fill('240');
+  await page.getByRole('button', { name: 'Live preview', exact: true, pressed: true }).waitFor();
   assert.equal(await page.getByRole('region', { name: 'Resized images' }).count(), 0);
   assert.equal(await page.getByRole('button', { name: 'Download image', exact: true }).count(), 0);
   passed(gate);
@@ -154,18 +186,37 @@ try {
   gate = 'crop preview and actual output agree at both extremes';
   await page.getByLabel('Resize for', { exact: true }).selectOption('preset');
   await page.getByLabel('Popular size', { exact: true }).selectOption('profile');
+  assert(await page.getByLabel('Vertical crop position', { exact: false }).isDisabled());
   const crop = page.getByLabel('Horizontal crop position', { exact: false });
   await crop.focus();
   await crop.press('Home');
   assert.equal(await page.getByAltText('Crop preview', { exact: true }).evaluate(element => element.style.objectPosition), '0% 50%');
+  const visibleLeftCrop = await page.getByAltText('Crop preview', { exact: true }).screenshot();
   await resize(page);
   const left = await download(page, page.getByRole('button', { name: 'Download image', exact: true }), filename, 'crop-left.png');
   assert.deepEqual((await imageInfo(page, left, 'image/png')).center, [239, 68, 68, 255]);
   await crop.focus();
   await crop.press('End');
+  const visibleRightCrop = await page.getByAltText('Crop preview', { exact: true }).screenshot();
+  assert(!visibleLeftCrop.equals(visibleRightCrop), 'Live horizontal crop must visibly change before encoding');
   await resize(page);
   const right = await download(page, page.getByRole('button', { name: 'Download image', exact: true }), filename, 'crop-right.png');
   assert.deepEqual((await imageInfo(page, right, 'image/png')).center, [37, 99, 235, 255]);
+  passed(gate);
+
+  gate = 'portrait vertical crop changes the live preview before resizing';
+  const vertical = await makeImage(page, 400, 600, 'vertical');
+  await upload(page, [{ ...payload, buffer: Buffer.from(vertical.png, 'base64') }]);
+  assert(await page.getByLabel('Horizontal crop position', { exact: false }).isDisabled());
+  const verticalCrop = page.getByLabel('Vertical crop position', { exact: false });
+  assert(!(await verticalCrop.isDisabled()));
+  await verticalCrop.focus();
+  await verticalCrop.press('Home');
+  const visibleTopCrop = await page.getByAltText('Crop preview', { exact: true }).screenshot();
+  await verticalCrop.focus();
+  await verticalCrop.press('End');
+  const visibleBottomCrop = await page.getByAltText('Crop preview', { exact: true }).screenshot();
+  assert(!visibleTopCrop.equals(visibleBottomCrop), 'Live vertical crop must visibly change before encoding');
   passed(gate);
 
   gate = 'format conversion changes only extension and JPEG handles transparency';
@@ -251,6 +302,17 @@ try {
   assert.equal(await sharedPage.getByLabel('Width (px)', { exact: true }).inputValue(), '300');
   assert.equal(await sharedPage.getByLabel('Height (px)', { exact: true }).inputValue(), '200');
   assert.equal(await sharedPage.getByRole('list', { name: 'Selected images' }).count(), 0);
+  await sharedPage.getByLabel('Width (px)', { exact: true }).focus();
+  await sharedPage.setViewportSize({ width: 390, height: 844 });
+  await sharedPage.waitForFunction(() => document.activeElement.getAttribute('aria-label') === 'Toggle resize settings');
+  assert.equal(await sharedPage.getByRole('button', { name: 'Toggle resize settings', exact: true }).getAttribute('aria-expanded'), 'false');
+  await sharedPage.getByRole('button', { name: 'Toggle resize settings', exact: true }).click();
+  assert.equal(await sharedPage.getByLabel('Width (px)', { exact: true }).inputValue(), '300');
+  await sharedPage.setViewportSize({ width: 820, height: 1000 });
+  await sharedPage.getByLabel('Width (px)', { exact: true }).waitFor({ state: 'visible' });
+  assert.equal(await sharedPage.getByLabel('Width (px)', { exact: true }).inputValue(), '300');
+  assert(await sharedPage.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await sharedPage.screenshot({ path: path.join(artifacts, 'tablet-editor.png') });
   await sharedPage.close();
   passed(gate);
 
@@ -260,10 +322,24 @@ try {
   const mobilePage = await mobile.newPage();
   mobilePage.on('pageerror', error => errors.push(error.message));
   await mobilePage.goto(`${base}/tools/image-resizer/`);
+  const settingsToggle = mobilePage.getByRole('button', { name: 'Toggle resize settings', exact: true });
+  await settingsToggle.waitFor();
+  await mobilePage.waitForFunction(() => document.querySelector('[aria-label="Toggle resize settings"]').getAttribute('aria-expanded') === 'false');
   await mobilePage.getByRole('button', { name: 'Try a sample image', exact: true }).click();
   await mobilePage.getByRole('list', { name: 'Selected images' }).waitFor();
+  const mobileLivePreview = await mobilePage.getByAltText('Crop preview', { exact: true }).boundingBox();
+  const mobileInitialActions = await mobilePage.getByRole('group', { name: 'Resize and download actions', exact: true }).boundingBox();
+  assert(mobileLivePreview.y + mobileLivePreview.height <= mobileInitialActions.y, 'The mobile action bar must not clip the live preview');
+  await mobilePage.screenshot({ path: path.join(artifacts, 'mobile-collapsed.png') });
+  await settingsToggle.click();
   await mobilePage.getByLabel('Width (px)', { exact: true }).fill('600');
+  await settingsToggle.click();
+  assert.equal(await settingsToggle.getAttribute('aria-expanded'), 'false');
+  await settingsToggle.click();
+  assert.equal(await mobilePage.getByLabel('Width (px)', { exact: true }).inputValue(), '600');
+  await settingsToggle.click();
   await resize(mobilePage);
+  assert.equal(await settingsToggle.getAttribute('aria-expanded'), 'false');
   await download(mobilePage, mobilePage.getByRole('button', { name: 'Download image', exact: true }), 'Sample image.png', 'mobile.png');
   assert(await mobilePage.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   await mobilePage.getByRole('button', { name: 'Resize image', exact: true }).scrollIntoViewIfNeeded();
