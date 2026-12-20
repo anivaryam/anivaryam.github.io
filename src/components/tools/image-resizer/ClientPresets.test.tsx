@@ -3,16 +3,17 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getPresets } from '@/lib/image-resizer/presets';
 import { ClientPresets } from './ClientPresets';
+import { Dialog } from '@/components/ui/dialog';
 
 const { toast, select } = vi.hoisted(() => ({ toast: vi.fn(), select: vi.fn() }));
 vi.mock('@/hooks/use-toast', () => ({ toast }));
 
 function Editor() {
   const [presets, setPresets] = useState(getPresets);
-  return <ClientPresets presets={presets} onChange={setPresets} onSelect={select} />;
+  return <Dialog defaultOpen><ClientPresets presets={presets} onChange={setPresets} onSelect={select} /></Dialog>;
 }
 
-beforeEach(() => { localStorage.clear(); render(<Editor />); fireEvent.click(screen.getByText('Manage client presets')); });
+beforeEach(() => { localStorage.clear(); render(<Editor />); });
 afterEach(() => { cleanup(); vi.clearAllMocks(); vi.restoreAllMocks(); });
 
 describe('existing client editor compatibility', () => {
@@ -44,7 +45,7 @@ describe('existing client editor compatibility', () => {
     fireEvent.change(screen.getByLabelText('Client name'), { target: { value: 'Renamed' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save name' }));
     expect(getPresets()[0].name).toBe('Renamed');
-    fireEvent.click(screen.getByRole('button', { name: 'Delete placement Thumbnail' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Remove placement Thumbnail' }));
     expect(getPresets()[0].placements.map(placement => placement.name)).toEqual(['Blog Hero / Featured', 'Inline Image', 'vCTA']);
   });
 });

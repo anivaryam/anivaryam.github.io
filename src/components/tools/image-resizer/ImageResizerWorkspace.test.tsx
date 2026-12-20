@@ -49,6 +49,11 @@ async function resize() {
   await screen.findByRole('region', { name: 'Resized images' });
 }
 
+function choose(label: string, name: string | RegExp) {
+  fireEvent.keyDown(screen.getByRole('combobox', { name: label }), { key: 'Enter' });
+  fireEvent.click(screen.getByRole('option', { name }));
+}
+
 describe('ImageResizerWorkspace', () => {
   it('groups size and presets separately from framing and export, outside the image workspace', () => {
     render(<ImageResizerWorkspace />);
@@ -91,7 +96,7 @@ describe('ImageResizerWorkspace', () => {
   it('changes only the extension when JPG is explicitly selected', async () => {
     render(<ImageResizerWorkspace />);
     await upload();
-    fireEvent.change(screen.getByLabelText('Output format'), { target: { value: 'jpeg' } });
+    choose('Output format', 'JPG');
     await resize();
     expect(screen.getByRole('button', { name: 'Download Été — 商品_photo 01.jpg' })).toBeTruthy();
   });
@@ -145,8 +150,8 @@ describe('ImageResizerWorkspace', () => {
     expect((screen.getByLabelText('Horizontal crop position (50%)') as HTMLInputElement).disabled).toBe(true);
     expect((screen.getByLabelText('Vertical crop position (50%)') as HTMLInputElement).disabled).toBe(true);
     expect(screen.getByText('Same ratio: no crop to move.')).toBeTruthy();
-    fireEvent.change(screen.getByLabelText('Resize for'), { target: { value: 'preset' } });
-    fireEvent.change(screen.getByLabelText('Popular size'), { target: { value: 'profile' } });
+    choose('Resize for', 'Popular image sizes');
+    choose('Popular size', /^Profile picture /);
     expect((screen.getByLabelText('Horizontal crop position (50%)') as HTMLInputElement).disabled).toBe(false);
     expect((screen.getByLabelText('Vertical crop position (50%)') as HTMLInputElement).disabled).toBe(true);
   });
@@ -167,23 +172,26 @@ describe('ImageResizerWorkspace', () => {
     expect(exportToggle.getAttribute('aria-expanded')).toBe('false');
     fireEvent.click(toggle);
     fireEvent.click(exportToggle);
-    fireEvent.change(screen.getByLabelText('Output format'), { target: { value: 'jpeg' } });
+    choose('Output format', 'JPG');
     fireEvent.change(screen.getByLabelText('Maximum file size (KB)'), { target: { value: '200' } });
     fireEvent.click(exportToggle);
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
     expect(screen.queryByRole('region', { name: 'Crop and export controls' })).toBeNull();
     fireEvent.change(screen.getByLabelText('Width (px)'), { target: { value: '640' } });
-    fireEvent.change(screen.getByLabelText('Resize for'), { target: { value: 'client' } });
-    fireEvent.click(screen.getByText('Manage client presets'));
+    choose('Resize for', 'Saved client presets');
+    fireEvent.click(screen.getByRole('button', { name: 'Manage client presets' }));
     fireEvent.change(screen.getByLabelText('New client name'), { target: { value: 'Unsaved draft' } });
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Client presets' })).getByRole('button', { name: 'Close' }));
     fireEvent.click(toggle);
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
     fireEvent.click(toggle);
+    fireEvent.click(screen.getByRole('button', { name: 'Manage client presets' }));
     expect((screen.getByLabelText('New client name') as HTMLInputElement).value).toBe('Unsaved draft');
-    fireEvent.change(screen.getByLabelText('Resize for'), { target: { value: 'pixels' } });
+    fireEvent.click(within(screen.getByRole('dialog', { name: 'Client presets' })).getByRole('button', { name: 'Close' }));
+    choose('Resize for', /^Quick Resize /);
     expect((screen.getByLabelText('Width (px)') as HTMLInputElement).value).toBe('640');
     fireEvent.click(exportToggle);
-    expect((screen.getByLabelText('Output format') as HTMLSelectElement).value).toBe('jpeg');
+    expect(screen.getByLabelText('Output format').textContent).toBe('JPG');
     expect((screen.getByLabelText('Maximum file size (KB)') as HTMLInputElement).value).toBe('200');
   });
 
@@ -227,8 +235,8 @@ describe('ImageResizerWorkspace', () => {
     }]));
     render(<ImageResizerWorkspace />);
     await upload();
-    fireEvent.change(screen.getByLabelText('Resize for'), { target: { value: 'client' } });
-    expect((screen.getByLabelText('Client') as HTMLSelectElement).selectedOptions[0].textContent).toBe('My existing client');
+    choose('Resize for', 'Saved client presets');
+    expect(screen.getByLabelText('Client').textContent).toBe('My existing client');
     fireEvent.click(screen.getByLabelText('Generate every placement for this client'));
     await resize();
     expect(resizeImage).toHaveBeenNthCalledWith(1, uploaded, expect.objectContaining({ width: 200, height: 100 }));
@@ -240,8 +248,8 @@ describe('ImageResizerWorkspace', () => {
   it('uses popular sizes without creating a client', async () => {
     render(<ImageResizerWorkspace />);
     await upload();
-    fireEvent.change(screen.getByLabelText('Resize for'), { target: { value: 'preset' } });
-    fireEvent.change(screen.getByLabelText('Popular size'), { target: { value: 'profile' } });
+    choose('Resize for', 'Popular image sizes');
+    choose('Popular size', /^Profile picture /);
     await resize();
     expect(resizeImage).toHaveBeenCalledWith(uploaded, expect.objectContaining({ width: 400, height: 400 }));
     expect(localStorage.getItem('image-resizer-presets')).toBeNull();
@@ -250,14 +258,14 @@ describe('ImageResizerWorkspace', () => {
     render(<ImageResizerWorkspace />);
     await upload();
     fireEvent.change(screen.getByLabelText('Width (px)'), { target: { value: '' } });
-    fireEvent.change(screen.getByLabelText('Resize for'), { target: { value: 'percent' } });
+    choose('Resize for', /^Percentage /);
     await resize();
     expect(resizeImage).toHaveBeenCalledWith(uploaded, expect.objectContaining({ width: 200, height: 100 }));
   });
   it('previews white JPEG padding even when keeping the original format', async () => {
     render(<ImageResizerWorkspace />);
     await upload([new File(['jpeg'], 'original.JPG', { type: 'image/jpeg' })]);
-    fireEvent.change(screen.getByLabelText('How to fit the image'), { target: { value: 'fit' } });
+    choose('How to fit the image', /^Fit /);
     fireEvent.click(screen.getByLabelText('Transparent padding (PNG/WebP)'));
     expect(screen.getByAltText('Crop preview').parentElement.style.background).toBe('rgb(255, 255, 255)');
   });
@@ -298,6 +306,72 @@ describe('ImageResizerWorkspace', () => {
     const created = vi.mocked(URL.createObjectURL).mock.results.map(result => result.value);
     view.unmount();
     expect(vi.mocked(URL.revokeObjectURL).mock.calls.map(call => call[0]).sort()).toEqual(created.sort());
+  });
+
+  it('keeps selected labels compact and exposes full sizes in accessible option names', () => {
+    render(<ImageResizerWorkspace />);
+    choose('Resize for', 'Popular image sizes');
+    const popular = screen.getByRole('combobox', { name: 'Popular size' });
+    expect(popular.parentElement.parentElement.classList.contains('min-w-0')).toBe(true);
+    expect(popular.textContent).toBe('Square post / product image');
+    expect(popular.getAttribute('title')).toBe('Square post / product image — 1080 × 1080 px');
+    fireEvent.keyDown(popular, { key: 'Enter' });
+    expect(screen.getByRole('option', { name: 'Square post / product image 1080 × 1080 px' })).toBeTruthy();
+  });
+
+  it('keeps preset forms outside the settings panels and retains drafts across close and mode changes', async () => {
+    render(<ImageResizerWorkspace />);
+    choose('Resize for', 'Saved client presets');
+    const manager = screen.getByRole('button', { name: 'Manage client presets' });
+    manager.focus();
+    fireEvent.click(manager);
+    const dialog = screen.getByRole('dialog', { name: 'Client presets' });
+    expect(dialog.contains(screen.getByLabelText('New client name'))).toBe(true);
+    expect(document.querySelector('aside form')).toBeNull();
+    fireEvent.change(screen.getByLabelText('New client name'), { target: { value: 'Unsaved client draft' } });
+    const paste = new Event('paste', { bubbles: true, cancelable: true });
+    Object.defineProperty(paste, 'clipboardData', { value: { items: [{ type: 'image/png', getAsFile: () => uploaded }] } });
+    fireEvent(document, paste);
+    expect(paste.defaultPrevented).toBe(false);
+    expect(getImageDimensions).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(document.activeElement).toBe(manager));
+    choose('Resize for', /^Quick Resize /);
+    choose('Resize for', 'Saved client presets');
+    fireEvent.click(screen.getByRole('button', { name: 'Manage client presets' }));
+    expect((screen.getByLabelText('New client name') as HTMLInputElement).value).toBe('Unsaved client draft');
+  });
+
+  it('uses a newly created dialog placement for the real processing options', async () => {
+    render(<ImageResizerWorkspace />);
+    await upload();
+    choose('Resize for', 'Saved client presets');
+    fireEvent.click(screen.getByRole('button', { name: 'Manage client presets' }));
+    fireEvent.change(screen.getByLabelText('New client name'), { target: { value: 'Café 商品' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add client' }));
+    const dialog = screen.getByRole('dialog', { name: 'Client presets' });
+    const client = within(dialog).getByText('Café 商品').closest('.resize-preset-client') as HTMLElement;
+    fireEvent.click(within(client).getByRole('button', { name: 'Add placement' }));
+    fireEvent.change(screen.getByLabelText('Placement name'), { target: { value: 'Product' } });
+    fireEvent.change(screen.getByLabelText('Width (px)'), { target: { value: '320' } });
+    fireEvent.change(screen.getByLabelText('Height (px)'), { target: { value: '160' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save placement' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
+    expect(screen.getByLabelText('Client').textContent).toBe('Café 商品');
+    expect(screen.getByLabelText('Placement').textContent).toBe('Product');
+    expect(screen.getByLabelText('Placement').getAttribute('title')).toBe('Product — 320 × 160 px');
+    await resize();
+    expect(resizeImage).toHaveBeenCalledWith(uploaded, expect.objectContaining({ width: 320, height: 160 }));
+  });
+
+  it('keeps the manager available when saved client and placement lists are empty', () => {
+    localStorage.setItem('image-resizer-presets', '[]');
+    render(<ImageResizerWorkspace />);
+    choose('Resize for', 'Saved client presets');
+    expect((screen.getByRole('combobox', { name: 'Client' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('combobox', { name: 'Placement' }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Manage client presets' }));
+    expect(screen.getByRole('dialog', { name: 'Client presets' })).toBeTruthy();
   });
 });
 

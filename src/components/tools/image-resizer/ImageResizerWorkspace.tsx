@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { Download, Upload, ShieldCheck, Link as LinkIcon } from 'lucide-react';
+import { Download, Settings2, Upload, ShieldCheck, Link as LinkIcon } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Dialog, DialogTrigger } from '@/components/ui/dialog';
 import { toast } from '@/hooks/use-toast';
 import { useCopyToClipboard } from '@/hooks/useCopyToClipboard';
 import { useImageResizer } from '@/hooks/use-image-resizer';
@@ -18,8 +19,8 @@ import {
 import { ClientPresets } from './ClientPresets';
 import { ImagePreview } from './ImagePreview';
 import { SettingsPanel } from './SettingsPanel';
-
-const selectClass = 'flex h-9 w-full min-w-0 rounded-md border border-input bg-background px-3 py-1 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50';
+import { ResizeSelect } from './ResizeSelect';
+import './ImageResizerWorkspace.css';
 
 export function ImageResizerWorkspace() {
   const [shared] = useState(() => readSettingsLink(window.location.hash));
@@ -36,6 +37,7 @@ export function ImageResizerWorkspace() {
   const [makingDemo, setMakingDemo] = useState(false);
   const [sizeOpen, setSizeOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
+  const [presetsOpen, setPresetsOpen] = useState(false);
   const [view, setView] = useState<'preview' | 'result'>('preview');
   const isCompact = useIsMobile(1024);
   const sizePanelOpen = !isCompact || sizeOpen;
@@ -101,6 +103,7 @@ export function ImageResizerWorkspace() {
   }, []);
 
   useEffect(() => {
+    if (presetsOpen) return;
     function paste(event: ClipboardEvent) {
       if (busy) return;
       const files = Array.from(event.clipboardData?.items ?? [])
@@ -113,7 +116,7 @@ export function ImageResizerWorkspace() {
     }
     document.addEventListener('paste', paste);
     return () => document.removeEventListener('paste', paste);
-  }, [busy, loadFiles]);
+  }, [busy, loadFiles, presetsOpen]);
 
   function showPreview() {
     setView('preview');
@@ -183,22 +186,19 @@ export function ImageResizerWorkspace() {
   const sizeControls = (
     <fieldset disabled={busy} className="grid min-w-0 gap-3">
       <legend className="sr-only">Size and preset options</legend>
-      <div className="space-y-1.5">
-        <Label htmlFor="resize-for">Resize for</Label>
-        <select id="resize-for" className={selectClass} value={targetMode} onChange={event => {
-          const mode = event.target.value as typeof targetMode;
+      <ResizeSelect id="resize-for" label="Resize for" value={targetMode} disabled={busy} options={[
+        { value: 'pixels', label: 'Quick Resize', detail: 'Custom pixels' },
+        { value: 'percent', label: 'Percentage', detail: 'Of original' },
+        { value: 'preset', label: 'Popular image sizes' },
+        { value: 'client', label: 'Saved client presets' },
+      ]} onValueChange={value => {
+          const mode = value as typeof targetMode;
           setTargetMode(mode);
           const common = COMMON_PRESETS.find(item => item.id === commonId)!;
           update(mode === 'preset'
             ? { sizing: 'pixels', width: common.width, height: common.height, lockAspect: false }
             : { sizing: mode === 'percent' ? 'percent' : 'pixels' });
-        }}>
-          <option value="pixels">Quick Resize — custom pixels</option>
-          <option value="percent">Percentage of original</option>
-          <option value="preset">Popular image sizes</option>
-          <option value="client">Saved client presets</option>
-        </select>
-      </div>
+      }} />
       {targetMode === 'pixels' && (
         <>
           <div className="grid grid-cols-2 gap-3">
@@ -213,30 +213,33 @@ export function ImageResizerWorkspace() {
         <div className="space-y-1"><Label htmlFor="resize-percent">Scale (%)</Label><Input id="resize-percent" className="h-9" type="number" min={1} max={400} value={settings.percent || ''} onChange={event => update({ percent: Number(event.target.value) })} /><p className="text-xs text-muted-foreground">50% halves both dimensions of each original image.</p></div>
       )}
       {targetMode === 'preset' && (
-        <div className="space-y-1.5">
-          <Label htmlFor="common-size">Popular size</Label>
-          <select id="common-size" className={selectClass} value={commonId} onChange={event => {
-            const common = COMMON_PRESETS.find(item => item.id === event.target.value)!;
+        <div className="min-w-0 space-y-1.5">
+          <ResizeSelect id="common-size" label="Popular size" value={commonId} disabled={busy}
+            options={COMMON_PRESETS.map(common => ({ value: common.id, label: common.name, detail: `${common.width} × ${common.height} px` }))}
+            onValueChange={value => {
+            const common = COMMON_PRESETS.find(item => item.id === value)!;
             setCommonId(common.id);
             update({ width: common.width, height: common.height });
-          }}>{COMMON_PRESETS.map(common => <option value={common.id} key={common.id}>{common.name} — {common.width} × {common.height}</option>)}</select>
+          }} />
           <p className="text-xs text-muted-foreground">Common starting sizes, not a guarantee of any platform’s current requirements.</p>
         </div>
       )}
       {targetMode === 'client' && (
-        <div className="space-y-4">
+        <div className="min-w-0 space-y-4">
           <div className="grid gap-3">
-            <div className="space-y-1.5"><Label htmlFor="resize-client">Client</Label><select id="resize-client" className={selectClass} disabled={!presets.length} value={client?.id ?? ''} onChange={event => { showPreview(); setClientId(event.target.value); setPlacementId(''); }}>
-              {!presets.length && <option value="">No clients yet</option>}
-              {presets.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}
-            </select></div>
-            <div className="space-y-1.5"><Label htmlFor="resize-placement">Placement</Label><select id="resize-placement" className={selectClass} disabled={!client?.placements.length} value={placement?.id ?? ''} onChange={event => { showPreview(); setPlacementId(event.target.value); }}>
-              {!client?.placements.length && <option value="">Add a placement below</option>}
-              {client?.placements.map(item => <option value={item.id} key={item.id}>{item.name} — {item.width} × {item.height}</option>)}
-            </select></div>
+            <ResizeSelect id="resize-client" label="Client" disabled={busy || !presets.length} value={client?.id ?? ''}
+              placeholder="No clients yet" options={presets.map(item => ({ value: item.id, label: item.name }))}
+              onValueChange={value => { showPreview(); setClientId(value); setPlacementId(''); }} />
+            <ResizeSelect id="resize-placement" label="Placement" disabled={busy || !client?.placements.length} value={placement?.id ?? ''}
+              placeholder="No placements yet" options={client?.placements.map(item => ({ value: item.id, label: item.name, detail: `${item.width} × ${item.height} px` })) ?? []}
+              onValueChange={value => { showPreview(); setPlacementId(value); }} />
           </div>
           <label className="flex items-center gap-2 text-sm"><input type="checkbox" className="h-4 w-4 accent-primary" checked={allPlacements} onChange={event => { showPreview(); setAllPlacements(event.target.checked); }} /> Generate every placement for this client</label>
-          <ClientPresets presets={presets} onChange={setPresets} onSelect={(id, nextPlacement) => { setClientId(id); setPlacementId(nextPlacement ?? ''); }} />
+          <DialogTrigger asChild>
+            <Button type="button" variant="outline" size="sm" disabled={busy} className="resize-manage-presets">
+              <Settings2 aria-hidden="true" />Manage client presets
+            </Button>
+          </DialogTrigger>
         </div>
       )}
       {dimensions && primary && (
@@ -254,12 +257,11 @@ export function ImageResizerWorkspace() {
       <legend className="sr-only">Crop and export options</legend>
       <section aria-labelledby="framing-heading" className="grid gap-2">
         <h3 id="framing-heading" className="text-sm font-semibold">Framing</h3>
-        <div className="grid gap-1">
-          <Label htmlFor="resize-mode">How to fit the image</Label>
-          <select id="resize-mode" className={selectClass} value={settings.mode} onChange={event => update({ mode: event.target.value as ResizeSettings['mode'] })}>
-            <option value="fill">Fill — crop to size</option><option value="fit">Fit — keep everything, add padding</option><option value="exact">Stretch — may distort</option>
-          </select>
-        </div>
+        <ResizeSelect id="resize-mode" label="How to fit the image" value={settings.mode} disabled={busy} options={[
+          { value: 'fill', label: 'Fill', detail: 'Crop to size' },
+          { value: 'fit', label: 'Fit', detail: 'Keep everything, add padding' },
+          { value: 'exact', label: 'Stretch', detail: 'May distort' },
+        ]} onValueChange={value => update({ mode: value as ResizeSettings['mode'] })} />
         {settings.mode === 'fill' && (
           <div className="grid gap-2">
             <div className="grid gap-1"><Label htmlFor="crop-x">Horizontal crop position ({Math.round(settings.cropX * 100)}%)</Label><input id="crop-x" type="range" min={0} max={100} disabled={!canCropX} aria-describedby="crop-feedback" value={Math.round(settings.cropX * 100)} onChange={event => update({ cropX: Number(event.target.value) / 100 })} className="h-4 w-full accent-primary disabled:opacity-40" /></div>
@@ -282,12 +284,9 @@ export function ImageResizerWorkspace() {
       </section>
       <section aria-labelledby="export-heading" className="grid gap-2 border-t pt-3">
         <h3 id="export-heading" className="text-sm font-semibold">Export</h3>
-        <div className="grid gap-1">
-          <Label htmlFor="resize-format">Output format</Label>
-          <select id="resize-format" className={selectClass} value={settings.format} onChange={event => update({ format: event.target.value as ResizeSettings['format'] })}>
-            <option value="original">Keep original format</option><option value="jpeg">JPG</option><option value="png">PNG</option><option value="webp">WebP</option>
-          </select>
-        </div>
+        <ResizeSelect id="resize-format" label="Output format" value={settings.format} disabled={busy}
+          options={[{ value: 'original', label: 'Keep original format' }, { value: 'jpeg', label: 'JPG' }, { value: 'png', label: 'PNG' }, { value: 'webp', label: 'WebP' }]}
+          onValueChange={value => update({ format: value as ResizeSettings['format'] })} />
         <div className="grid gap-1">
           <Label htmlFor="resize-quality">Quality ceiling ({settings.quality}%)</Label>
           <input id="resize-quality" type="range" min={10} max={100} step={5} value={settings.quality} disabled={settings.format === 'png' || (settings.format === 'original' && !!primary && tool.images.every(image => image.file.type === 'image/png'))} onChange={event => update({ quality: Number(event.target.value) })} className="h-4 w-full accent-primary" />
@@ -308,6 +307,7 @@ export function ImageResizerWorkspace() {
   );
 
   return (
+    <Dialog open={presetsOpen} onOpenChange={setPresetsOpen}>
     <div className="grid grid-cols-2 items-stretch gap-3 [--image-preview-height:clamp(8rem,22dvh,20rem)] lg:h-[calc(100dvh-16rem)] lg:min-h-[24rem] lg:grid-cols-[14rem_minmax(0,1fr)_15rem] lg:[--image-preview-height:clamp(10rem,calc(100dvh_-_36rem),30rem)] xl:grid-cols-[15rem_minmax(0,1fr)_16rem]">
       <SettingsPanel label="Size" title="Size & presets" open={sizePanelOpen} onOpenChange={setSizeOpen} className={`order-1 ${sizePanelOpen ? 'col-span-2' : ''} lg:col-span-1`}>
         {sizeControls}
@@ -428,5 +428,9 @@ export function ImageResizerWorkspace() {
         {exportControls}
       </SettingsPanel>
     </div>
+    <ClientPresets presets={presets} onChange={setPresets} onSelect={(id, nextPlacement) => {
+      showPreview(); setClientId(id); setPlacementId(nextPlacement ?? '');
+    }} />
+    </Dialog>
   );
 }

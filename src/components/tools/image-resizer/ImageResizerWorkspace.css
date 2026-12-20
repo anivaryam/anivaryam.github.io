@@ -1,0 +1,20 @@
+.resize-select { height: 36px; min-width: 0; gap: 10px; padding: 6px 10px; text-align: left; }
+.resize-select > span { display: block; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.resize-select > svg { flex-shrink: 0; }
+.resize-select-menu { width: max(var(--radix-select-trigger-width), 270px); max-width: calc(100vw - 24px); max-height: min(360px, var(--radix-select-content-available-height)); }
+.resize-select-menu [role="option"] { padding-block: 9px; }
+.resize-select-menu [role="option"][data-highlighted] { background: hsl(var(--muted)); color: hsl(var(--foreground)); }
+.resize-select-option { display: grid; gap: 3px; overflow-wrap: anywhere; white-space: normal; }
+.resize-select-detail, .resize-preset-meta { color: hsl(var(--muted-foreground)); font-size: 12px; }
+.resize-manage-presets { width: 100%; justify-content: flex-start; }
+.resize-presets-dialog { display: flex; flex-direction: column; width: calc(100vw - 24px); max-width: 600px; max-height: calc(100dvh - 32px); gap: 0; padding: 0; overflow: hidden; border-radius: 10px; }
+.resize-presets-dialog > div:first-child { flex-shrink: 0; padding: 20px 52px 18px 22px; border-bottom: 1px solid hsl(var(--border)); text-align: left; }
+.resize-presets-dialog h2 { font-size: 16px; }
+.resize-presets-body { display: grid; min-height: 0; gap: 22px; overflow-y: auto; overscroll-behavior: contain; padding: 22px; }
+.resize-preset-client { display: grid; min-width: 0; gap: 12px; }
+.resize-preset-client + .resize-preset-client { padding-top: 20px; border-top: 1px solid hsl(var(--border)); }
+.resize-preset-placement { display: flex; align-items: center; gap: 12px; font-size: 14px; }
+.resize-placement-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; padding-top: 6px; }
+.resize-new-client { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 12px; padding-top: 20px; border-top: 1px solid hsl(var(--border)); }
+/* Keep the original green buttons, with readable text in the light dialog. */
+:root:not(.dark) .resize-presets-dialog { --primary-foreground: var(--foreground); }
